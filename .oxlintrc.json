@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "import"],
+  "jsPlugins": ["./scripts/lint-imports.mjs"],
   "rules": {
     "typescript/no-explicit-any": "error",
     "typescript/no-floating-promises": ["error", { "ignoreVoid": false }],
@@ -14,9 +15,18 @@
   },
   "overrides": [
     {
-      "files": ["src/renderer/**/*"],
+      "files": ["src/renderer/**/*", "src/shared/**/*"],
       "rules": {
         "import/no-nodejs-modules": "error",
+        "import/no-dynamic-require": ["error", { "esmodule": true }],
+        "typescript/no-require-imports": "error",
+        "typescript/consistent-type-imports": "error",
+        "yakusu/literal-import-path": "error"
+      }
+    },
+    {
+      "files": ["src/renderer/**/*"],
+      "rules": {
         "no-restricted-imports": [
           "error",
           {
@@ -35,7 +45,6 @@
     {
       "files": ["src/shared/**/*"],
       "rules": {
-        "import/no-nodejs-modules": "error",
         "no-restricted-imports": [
           "error",
           {

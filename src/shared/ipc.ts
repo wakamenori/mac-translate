@@ -1,10 +1,5 @@
-import type {
-  Settings,
-  SettingsUpdate,
-  KeyAvailability,
-  Permissions,
-  ShortcutStatus,
-} from './settings'
+import type { IPCRequest } from './ipc-requests'
+import type { Settings, KeyAvailability, Permissions, ShortcutStatus } from './settings'
 import type { TranslationDisplay } from './session'
 export type AppSettings = {
   settings: Settings
@@ -14,18 +9,6 @@ export type AppSettings = {
   shortcuts: ShortcutStatus
 }
 export type AppSnapshot = AppSettings & { translation: TranslationDisplay }
-export type IPCContract = {
-  'app:get': { request: void; response: AppSnapshot }
-  'settings:save': { request: SettingsUpdate; response: AppSnapshot }
-  'translation:start': { request: string; response: void }
-  'translation:display': { request: void; response: TranslationDisplay }
-  'translation:abort': { request: number; response: void }
-  'translation:copy': { request: void; response: void }
-  'permissions:open': { request: void; response: void }
-  'link:open': { request: string; response: void }
-  'selection:reply': { request: { id: number; text: string }; response: void }
-  'shortcuts:recording': { request: { id: string; active: boolean }; response: void }
-}
 export const channels = {
   get: 'app:get',
   settings: 'settings:save',
@@ -39,6 +22,17 @@ export const channels = {
   recording: 'shortcuts:recording',
   event: 'app:event',
 } as const
+type Replies = {
+  [channels.get]: AppSnapshot
+  [channels.settings]: AppSnapshot
+  [channels.display]: TranslationDisplay
+}
+export type RequestChannel = Exclude<
+  (typeof channels)[keyof typeof channels],
+  typeof channels.event
+>
+export type IPCResponse<K extends RequestChannel> = K extends keyof Replies ? Replies[K] : void
+
 export type AppEvent =
   | { kind: 'translation'; display: TranslationDisplay }
   | { kind: 'translationPending'; revision: number }
@@ -48,11 +42,19 @@ export type AppEvent =
   | { kind: 'openSettings' }
   | { kind: 'shortcutRecordingEnded'; id: string }
   | { kind: 'selection'; id: number }
-export type Invoke = <K extends keyof IPCContract>(
-  channel: K,
-  request: IPCContract[K]['request'],
-) => Promise<IPCContract[K]['response']>
+export type IPCArgs<K extends RequestChannel> =
+  IPCRequest<K> extends undefined ? [] : [request: IPCRequest<K>]
+type BridgeMethod<K extends RequestChannel> = (...args: IPCArgs<K>) => Promise<IPCResponse<K>>
 export type Bridge = {
-  invoke: Invoke
+  getApp: BridgeMethod<typeof channels.get>
+  saveSettings: BridgeMethod<typeof channels.settings>
+  startTranslation: BridgeMethod<typeof channels.start>
+  getTranslationDisplay: BridgeMethod<typeof channels.display>
+  abortTranslation: BridgeMethod<typeof channels.abort>
+  copyTranslation: BridgeMethod<typeof channels.copy>
+  openPermissions: BridgeMethod<typeof channels.permissions>
+  openLink: BridgeMethod<typeof channels.link>
+  replySelection: BridgeMethod<typeof channels.selection>
+  setShortcutRecording: BridgeMethod<typeof channels.recording>
   subscribe: (listener: (event: AppEvent) => void) => () => void
 }

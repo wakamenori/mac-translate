@@ -174,13 +174,18 @@ const timeout = setTimeout(() => {
 app.once('browser-window-created', (_event, win) => {
   win.webContents.once('did-finish-load', async () => {
     const js = (code) => win.webContents.executeJavaScript(code)
-    const invoke = (channel, value) =>
-      js(`window.yakusu.invoke(${JSON.stringify(channel)}, ${JSON.stringify(value)})`)
+    // Archived pre-stage-04 builds use the old bridge.
+    const call = (method, legacyChannel, ...args) =>
+      js(
+        baseline
+          ? `window.yakusu.invoke(...${JSON.stringify([legacyChannel, ...args])})`
+          : `window.yakusu.${method}(...${JSON.stringify(args)})`,
+      )
     const get = async () => {
-      const next = await invoke('app:get')
+      const next = await call('getApp', 'app:get')
       return next.translation ?? { ...next.session, dictionary: next.keyPhrase }
     }
-    const start = (source) => invoke('translation:start', source)
+    const start = (source) => call('startTranslation', 'translation:start', source)
     const openStream = async (source) => {
       await start(source)
       return waitUntil(source, () => streams.get(source))
@@ -191,7 +196,8 @@ app.once('browser-window-created', (_event, win) => {
       js(
         'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); performance.now()',
       )
-    const abort = (generation) => invoke('translation:abort', generation)
+    const abort = (generation) => call('abortTranslation', 'translation:abort', generation)
+    const copy = () => call('copyTranslation', 'translation:copy')
     const waitText = (expected) => waitUntil(expected, async () => (await text()) === expected)
     const waitState = (kind) => waitUntil(kind, async () => (await get()).kind === kind)
     const check = (label, fixed) => {
@@ -215,7 +221,7 @@ app.once('browser-window-created', (_event, win) => {
         await js('document.querySelector(".explanation li .note-text").textContent'),
         '短い解説',
       )
-      await invoke('translation:copy')
+      await copy()
       assert.equal(copied, '訳文 https://example.com/test')
       await start('Incomplete response.')
       await waitState('error')
@@ -257,7 +263,7 @@ app.once('browser-window-created', (_event, win) => {
       burst.done()
       await waitState('done')
       assert.equal(await text(), 'First' + '.'.repeat(512))
-      await invoke('translation:copy')
+      await copy()
       const full = 'First' + '.'.repeat(512) + ' Hidden' + '.'.repeat(512)
       assert.equal(copied, full)
       win.show()

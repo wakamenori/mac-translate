@@ -1,12 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { atom, useAtom } from 'jotai'
-import {
-  channels,
-  type AppSettings,
-  type AppSnapshot,
-  type Bridge,
-  type AppEvent,
-} from '../../shared/ipc'
+import type { AppSettings, AppSnapshot, Bridge, AppEvent } from '../../shared/ipc'
 import { canAbort, initialDisplay, type TranslationDisplay } from '../../shared/session'
 import type { ParsedOutput } from '../../shared/parser'
 import {
@@ -132,9 +126,7 @@ function FadeText({ text }: { text: string }) {
         href={url}
         onClick={(event) => {
           event.preventDefault()
-          void window.yakusu
-            .invoke(channels.link, url)
-            .catch(() => console.warn('open-link-failed'))
+          void window.yakusu.openLink(url).catch(() => console.warn('open-link-failed'))
         }}
       >
         {spans(start, start + url.length)}
@@ -198,12 +190,12 @@ export function App() {
     accept(translation)
   }
   useEffect(() => {
-    const refresh = async () => applySnapshot(await window.yakusu.invoke(channels.get, undefined))
+    const refresh = async () => applySnapshot(await window.yakusu.getApp())
     const fetchDisplay = () => {
       clearFlush()
       if (!document.hidden)
         void window.yakusu
-          .invoke(channels.display, undefined)
+          .getTranslationDisplay()
           .then(accept)
           .catch(() => console.warn('translation-display-failed'))
     }
@@ -240,7 +232,7 @@ export function App() {
           break
         case 'selection':
           void window.yakusu
-            .invoke(channels.selection, { id: event.id, text: selectedText() })
+            .replySelection({ id: event.id, text: selectedText() })
             .catch(() => console.warn('selection-reply-failed'))
           break
       }
@@ -288,7 +280,7 @@ export function App() {
   const copy = () => {
     if (!parsed.translation) return
     void window.yakusu
-      .invoke(channels.copy, undefined)
+      .copyTranslation()
       .then(() => {
         setCopied(true)
         if (copyTimer.current) clearTimeout(copyTimer.current)
@@ -298,7 +290,7 @@ export function App() {
   }
   const abortTranslation = (generation: number) => {
     void window.yakusu
-      .invoke(channels.abort, generation)
+      .abortTranslation(generation)
       .catch(() => setConnectionError('翻訳を中断できませんでした'))
   }
   useEffect(() => {
@@ -340,7 +332,7 @@ export function App() {
   }, [parsed.translation, settingsOpen])
   const submit = (text: string) => {
     void window.yakusu
-      .invoke(channels.start, text)
+      .startTranslation(text)
       .catch(() => setConnectionError('送信できませんでした'))
   }
   const translateText = (text: string) => {
@@ -664,7 +656,7 @@ function SettingsPanel({
     const id = recordingId.current
     if (id === null) return
     recordingId.current = null
-    void window.yakusu.invoke(channels.recording, { id, active: false }).catch(() => {})
+    void window.yakusu.setShortcutRecording({ id, active: false }).catch(() => {})
   }
   useLayoutEffect(() => {
     const unsubscribe = window.yakusu.subscribe((event) => {
@@ -681,7 +673,7 @@ function SettingsPanel({
     const id = crypto.randomUUID()
     recordingId.current = id
     setRecording(key)
-    void window.yakusu.invoke(channels.recording, { id, active: true }).catch(() => {
+    void window.yakusu.setShortcutRecording({ id, active: true }).catch(() => {
       if (recordingId.current !== id) return
       recordingId.current = null
       setRecording(null)
@@ -734,7 +726,7 @@ function SettingsPanel({
         ...(groq.trim() ? { groq } : {}),
         ...(openai.trim() ? { openai } : {}),
       }
-      const next = await window.yakusu.invoke(channels.settings, { settings: changes, keys })
+      const next = await window.yakusu.saveSettings({ settings: changes, keys })
       onSave(next)
       setChanges({})
       setGroq('')
@@ -885,7 +877,7 @@ function SettingsPanel({
             className="secondary-button"
             onClick={() => {
               void window.yakusu
-                .invoke(channels.permissions, undefined)
+                .openPermissions()
                 .catch(() => setMessage('システム設定を開けませんでした'))
             }}
           >

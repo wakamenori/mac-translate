@@ -1,17 +1,26 @@
+const electron = require('electron')
 const {
   app,
+  BrowserWindow,
   clipboard,
   globalShortcut,
   Menu,
   powerMonitor,
   safeStorage,
   session: electronSession,
-} = require('electron')
+  shell,
+} = electron
 const { randomUUID } = require('node:crypto')
-const { once } = require('node:events')
-let copiedText = ''
+const { EventEmitter, once } = require('node:events')
+const Module = require('node:module')
+const { PassThrough } = require('node:stream')
+const clipboardWrites = []
 clipboard.writeText = (text) => {
-  copiedText = text
+  clipboardWrites.push(text)
+}
+const externalURLs = []
+shell.openExternal = async (url) => {
+  externalURLs.push(url)
 }
 const fs = require('node:fs')
 const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = fs
@@ -23,6 +32,12 @@ const profile = mkdtempSync(join(tmpdir(), 'yakusu-smoke-'))
 const snapshotPath = join(profile, 'settings.snapshot.json')
 const quickShortcut = 'Command+Alt+Shift+F9'
 const openShortcut = 'Command+Alt+Shift+F10'
+const rawPreload = join(profile, 'ipc-smoke-preload.cjs')
+writeFileSync(
+  rawPreload,
+  `const { contextBridge, ipcRenderer } = require('electron')
+contextBridge.exposeInMainWorld('smokeInvoke', (channel, ...args) => ipcRenderer.invoke(channel, ...args))`,
+)
 app.setPath('userData', profile)
 app.setPath('sessionData', profile)
 const rename = fs.renameSync
@@ -63,8 +78,10 @@ globalShortcut.isRegistered = (accelerator) => registeredShortcuts.has(accelerat
 globalShortcut.unregisterAll = () => registeredShortcuts.clear()
 const keyToStore = 'smoke-key-to-store'
 const fakeCiphertext = Buffer.from('fake-ciphertext')
+const encryptionAttempts = []
 safeStorage.isAsyncEncryptionAvailable = async () => true
 safeStorage.encryptStringAsync = async (text) => {
+  encryptionAttempts.push(text)
   assert.equal(text, keyToStore)
   return fakeCiphertext
 }
@@ -74,7 +91,31 @@ safeStorage.decryptStringAsync = async (ciphertext) => {
 }
 const calls = []
 const unexpectedRequests = []
+const helperRequests = []
+require('node:child_process').spawn = (file) => {
+  assert.equal(file, join(root, 'resources/bin/yakusu-helper'))
+  const helper = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+    kill() {
+      this.emit('exit')
+    },
+  })
+  helper.stdin.on('data', (data) => {
+    const { id, op } = JSON.parse(data)
+    helperRequests.push(op)
+    const results = {
+      permissions: { accessibility: true, postEvent: true },
+      detectLanguage: { language: 'en', confidence: 1 },
+    }
+    assert.ok(Object.hasOwn(results, op), 'Unexpected helper request: ' + op)
+    helper.stdout.write(JSON.stringify({ id, result: results[op] }) + '\n')
+  })
+  return helper
+}
 let failGroq = true
+let finishSlowResponse
 const output =
   '<<en>ja>>\n確認しました https://example.com/test\n---\n- 短い解説です\n- 自然な表現です'
 const data = (text) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`
@@ -116,10 +157,10 @@ const fakeFetch = async (url, init) => {
     return new Response(
       new ReadableStream({
         start(controller) {
-          setTimeout(() => {
+          finishSlowResponse = () => {
             controller.enqueue(new TextEncoder().encode(data('stale') + 'data: [DONE]\n\n'))
             controller.close()
-          }, 250)
+          }
         },
       }),
     )
@@ -142,7 +183,107 @@ const click = (evaluate, selector) =>
 const openSettings = (evaluate) => click(evaluate, 'button[aria-label=設定]')
 const closeSettings = (evaluate) => click(evaluate, 'button[aria-label=設定を閉じる]')
 const saveSettings = (evaluate, settings) =>
-  evaluate(`window.yakusu.invoke('settings:save', ${JSON.stringify({ settings, keys: {} })})`)
+  evaluate(`window.yakusu.saveSettings(${JSON.stringify({ settings, keys: {} })})`)
+
+async function checkRequestBoundary(win, evaluate) {
+  assert.deepEqual(await evaluate('Object.keys(window.yakusu).sort()'), [
+    'abortTranslation',
+    'copyTranslation',
+    'getApp',
+    'getTranslationDisplay',
+    'openLink',
+    'openPermissions',
+    'replySelection',
+    'saveSettings',
+    'setShortcutRecording',
+    'startTranslation',
+    'subscribe',
+  ])
+  const before = await evaluate('window.yakusu.getApp()')
+  const persisted = readFileSync(snapshotPath, 'utf8')
+  const registrations = [...registeredShortcuts]
+  const sideEffects = () => ({
+    clipboard: clipboardWrites.length,
+    external: externalURLs.length,
+    encryption: encryptionAttempts.length,
+    login: loginAttempts.length,
+    provider: calls.length,
+    permissions: helperRequests.filter((op) => op === 'permissions').length,
+  })
+  const counts = sideEffects()
+  const rejects = async (channel, ...args) =>
+    evaluate(
+      `window.smokeInvoke(...${JSON.stringify([channel, ...args])}).then(() => '', error => error.message)`,
+    )
+  const invalidUpdate = {
+    settings: { appearance: 'light', launchAtLogin: true, shortcuts: { opne: openShortcut } },
+    keys: { groq: keyToStore },
+  }
+  assert.match(await rejects('settings:save', invalidUpdate), /設定を保存できませんでした/)
+  assert.match(
+    await rejects('settings:save', { settings: { launchAtLogin: true }, keys: { groq: 42 } }),
+    /設定を保存できませんでした/,
+  )
+  for (const [channel, ...args] of [
+    ['app:get', 1],
+    ['translation:display', 1],
+    ['translation:start'],
+    ['translation:start', { text: 'invalid' }],
+    ['translation:start', 'x'.repeat(1000001)],
+    ['translation:start', 'This must never start.', 1],
+    ['translation:abort', -1],
+    ['translation:abort', 0.5],
+    ['translation:copy', 1],
+    ['permissions:open', 1],
+    ['link:open', 'file:///tmp/invalid'],
+    ['link:open', 'https:example.com'],
+    ['selection:reply', { id: 0, text: 'invalid' }],
+    ['shortcuts:recording', { id: 'invalid', active: true }],
+    ['shortcuts:recording', { id: randomUUID(), active: 'true' }],
+  ]) {
+    assert.match(await rejects(channel, ...args), /invalid-request/, channel)
+  }
+  assert.match(
+    await evaluate('window.yakusu.startTranslation(4).then(() => "", error => error.message)'),
+    /invalid-request/,
+  )
+  assert.match(
+    await evaluate('window.yakusu.copyTranslation(1).then(() => "", error => error.message)'),
+    /invalid-request/,
+  )
+  const other = new BrowserWindow({ show: false })
+  try {
+    await other.loadURL('about:blank')
+    const failure = await other.webContents.executeJavaScript(
+      'window.smokeInvoke("translation:start", "Wrong sender.").then(() => "", error => error.message)',
+    )
+    assert.match(failure, /invalid-sender/)
+  } finally {
+    other.destroy()
+  }
+  await evaluate(`
+    new Promise((resolve) => {
+      const frame = document.createElement('iframe')
+      frame.hidden = true
+      frame.srcdoc = '<p>IPC smoke frame</p>'
+      frame.addEventListener('load', () => resolve(true), { once: true })
+      document.body.append(frame)
+    })
+  `)
+  const [frame] = win.webContents.mainFrame.frames
+  try {
+    const failure = await frame.executeJavaScript(
+      'window.smokeInvoke("translation:start", "Wrong frame.").then(() => "", error => error.message)',
+    )
+    assert.match(failure, /invalid-sender/)
+  } finally {
+    await evaluate('document.querySelector("iframe").remove()')
+  }
+  assert.equal(readFileSync(snapshotPath, 'utf8'), persisted)
+  assert.deepEqual([...registeredShortcuts], registrations)
+  assert.deepEqual(sideEffects(), counts)
+  assert.deepEqual(await evaluate('window.yakusu.getApp()'), before)
+}
 
 async function checkRestored(path, open = openShortcut) {
   try {
@@ -229,7 +370,7 @@ async function checkRecording(win, evaluate) {
   await closeSettings(evaluate)
 
   const recording = (id, active) =>
-    evaluate(`window.yakusu.invoke('shortcuts:recording', ${JSON.stringify({ id, active })})`)
+    evaluate(`window.yakusu.setShortcutRecording(${JSON.stringify({ id, active })})`)
   const previous = randomUUID()
   const current = randomUUID()
   await recording(previous, true)
@@ -270,7 +411,7 @@ app.once('browser-window-created', (_event, win) => {
   win.webContents.copy = () => assert.fail('Unexpected copy to the system clipboard')
   win.webContents.once('did-finish-load', async () => {
     const evaluate = (expression) => win.webContents.executeJavaScript(expression)
-    const get = () => evaluate('window.yakusu.invoke("app:get")')
+    const get = () => evaluate('window.yakusu.getApp()')
     try {
       await waitUntil(() => evaluate('!!document.querySelector("textarea")'))
       assert.equal(await evaluate('document.title'), 'Yakusu')
@@ -291,7 +432,7 @@ app.once('browser-window-created', (_event, win) => {
         ),
         { text: 'draft', start: 2, end: 4 },
       )
-      await evaluate('window.yakusu.invoke("translation:start","test")')
+      await evaluate('window.yakusu.startTranslation("test")')
       await waitUntil(async () => (await get()).translation.kind === 'done')
       await waitUntil(() =>
         evaluate('document.querySelector(".translation")?.textContent.includes("確認しました")'),
@@ -303,27 +444,44 @@ app.once('browser-window-created', (_event, win) => {
         'https://example.com/test',
       )
       assert.equal(await evaluate('document.querySelectorAll(".explanation li").length'), 2)
+      await checkRequestBoundary(win, evaluate)
+      await evaluate('window.yakusu.openLink("https://example.com/test")')
+      await evaluate('window.yakusu.openPermissions()')
+      assert.deepEqual(externalURLs, [
+        'https://example.com/test',
+        'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+      ])
+      await evaluate('window.yakusu.copyTranslation()')
+      assert.equal(clipboardWrites.at(-1), '確認しました https://example.com/test')
       await evaluate('document.querySelector("textarea").setSelectionRange(0,0);true')
       Menu.getApplicationMenu()
         .items.find((item) => item.label === '編集')
         .submenu.items.find((item) => item.label === 'コピー')
         .click()
-      await waitUntil(() => copiedText.includes('確認しました'))
+      await waitUntil(() => clipboardWrites.length === 2)
+      assert.equal(clipboardWrites.at(-1), '確認しました https://example.com/test')
       await waitUntil(() => evaluate('!!document.querySelector(".copy-toast")'))
-      await evaluate('window.yakusu.invoke("translation:start","disconnect")')
+      await evaluate('window.yakusu.startTranslation("disconnect")')
       await waitUntil(async () => (await get()).translation.kind === 'error')
       assert.equal((await get()).translation.source, 'disconnect')
-      await evaluate('window.yakusu.invoke("translation:start","slow")')
-      await waitUntil(async () => (await get()).translation.kind === 'requesting')
-      await evaluate(
-        `window.yakusu.invoke("translation:abort", ${(await get()).translation.generation})`,
+      await evaluate('window.yakusu.startTranslation("slow")')
+      await waitUntil(() => finishSlowResponse)
+      assert.equal((await get()).translation.kind, 'requesting')
+      assert.match(
+        await evaluate(
+          'window.yakusu.abortTranslation(null).then(() => "", error => error.message)',
+        ),
+        /invalid-request/,
       )
+      assert.equal((await get()).translation.kind, 'requesting')
+      await evaluate(`window.yakusu.abortTranslation(${(await get()).translation.generation})`)
       assert.equal((await get()).translation.kind, 'aborted')
-      await evaluate('window.yakusu.invoke("translation:start","new sentence.")')
+      await evaluate('window.yakusu.startTranslation("new sentence.")')
+      finishSlowResponse()
       await waitUntil(async () => (await get()).translation.kind === 'done')
       assert.ok(!(await get()).translation.output.translation.includes('stale'))
       const committed = readFileSync(snapshotPath, 'utf8')
-      const update = `window.yakusu.invoke("settings:save",${JSON.stringify({ settings: { appearance: 'light', launchAtLogin: true }, keys: { groq: keyToStore } })})`
+      const update = `window.yakusu.saveSettings(${JSON.stringify({ settings: { appearance: 'light', launchAtLogin: true }, keys: { groq: keyToStore } })})`
       failSettingsRename = true
       const rejected = await evaluate(update + '.then(() => "", error => error.message)')
       failSettingsRename = false
@@ -388,7 +546,7 @@ app.once('browser-window-created', (_event, win) => {
 
       assert.deepEqual(unexpectedRequests, [])
       console.log(
-        'GUI smoke passed: shortcut recording, restoration and conflict warning, renderer, IPC, fallback, key phrase, links, EOF error, abort, generation, draft/caret, atomic settings save, login-item failure, light theme, hide, trace privacy',
+        'GUI smoke passed: shortcut recording, restoration and conflict warning, renderer, IPC validation and sender gating, fallback, key phrase, links, EOF error, abort, generation, draft/caret, atomic settings save, login-item failure, light theme, hide, trace privacy',
       )
       console.log(`Mock provider POST requests: ${calls.length}. Real provider requests: 0.`)
       clearTimeout(timeout)
@@ -405,6 +563,7 @@ app
   .whenReady()
   .then(() => {
     const smokeSession = electronSession.defaultSession
+    smokeSession.registerPreloadScript({ type: 'frame', filePath: rawPreload })
     smokeSession.webRequest.onBeforeRequest(
       { urls: ['http://*/*', 'https://*/*'] },
       (event, reply) => {
@@ -414,7 +573,27 @@ app
     )
     smokeSession.fetch = fakeFetch
     smokeSession.preconnect = () => {}
-    require('../out/main/index.js')
+    const main = require.resolve('../out/main/index.js')
+    // Enable IPC in a child frame only for the smoke, so it can reach the main-frame gate.
+    class SmokeWindow extends BrowserWindow {
+      constructor(options) {
+        super({
+          ...options,
+          webPreferences: { ...options.webPreferences, nodeIntegrationInSubFrames: true },
+        })
+      }
+    }
+    const load = Module._load
+    Module._load = function (id, parent, isMain) {
+      if (id === 'electron' && parent?.filename === main)
+        return { ...electron, BrowserWindow: SmokeWindow }
+      return load.call(this, id, parent, isMain)
+    }
+    try {
+      require(main)
+    } finally {
+      Module._load = load
+    }
   })
   .catch((error) => {
     console.error(error)

@@ -40,7 +40,7 @@ const timeout = setTimeout(() => {
 app.once('browser-window-created', (_e, win) => {
   win.webContents.once('did-finish-load', async () => {
     const evaluate = (x) => win.webContents.executeJavaScript(x)
-    const get = () => evaluate('window.yakusu.invoke("translation:display")')
+    const get = () => evaluate('window.yakusu.getTranslationDisplay()')
     const rows = []
     try {
       while (!(await evaluate('!!document.querySelector("textarea")'))) await sleep(20)
@@ -57,7 +57,7 @@ app.once('browser-window-created', (_e, win) => {
               if (performance.now() - t0 > 20000) return resolve({ firstVisible: null })
               setTimeout(tick, 4)
             }
-            void window.yakusu.invoke('translation:start', ${JSON.stringify(text)})
+            void window.yakusu.startTranslation(${JSON.stringify(text)})
             tick()
           })`)
           const t1 = Date.now()

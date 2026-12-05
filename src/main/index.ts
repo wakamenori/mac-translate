@@ -23,9 +23,16 @@ import { ProviderError, ProviderService } from './provider'
 import { buildPrompt, decideDirection, guessDirection, inputKind } from '../shared/prompts'
 import type { SessionStart } from '../shared/session'
 import { TranslationState, type TranslationRequest } from './translation-state'
-import { channels, type AppEvent, type AppSnapshot, type IPCContract } from '../shared/ipc'
+import {
+  channels,
+  type AppEvent,
+  type AppSnapshot,
+  type IPCResponse,
+  type RequestChannel,
+} from '../shared/ipc'
+import { requestSchemas, type IPCRequest } from '../shared/ipc-requests'
 import type { ShortcutStatus, Permissions } from '../shared/settings'
-import { keyUpdatesSchema, settingsUpdateSchema } from '../shared/settings-schema'
+import { keyUpdatesSchema } from '../shared/settings-schema'
 
 app.setName('Yakusu')
 app.commandLine.appendSwitch('disable-features', 'MediaRouter')
@@ -351,14 +358,19 @@ async function snapshot(): Promise<AppSnapshot> {
     translation: translation.display(),
   }
 }
-function handle<K extends keyof IPCContract>(
+const settingsSaveError = '設定を保存できませんでした。キーとショートカットを確認してください。'
+
+function handleRequest<K extends RequestChannel>(
   channel: K,
-  callback: (input: unknown) => Promise<IPCContract[K]['response']> | IPCContract[K]['response'],
+  callback: (input: IPCRequest<K>) => Promise<IPCResponse<K>> | IPCResponse<K>,
 ) {
-  ipcMain.handle(channel, (event, input: unknown) => {
+  ipcMain.handle(channel, (event, ...args: unknown[]) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
       throw new Error('invalid-sender')
-    return callback(input)
+    const request = requestSchemas[channel].safeParse(args[0])
+    if (args.length > 1 || !request.success)
+      throw new Error(channel === channels.settings ? settingsSaveError : 'invalid-request')
+    return callback(request.data)
   })
 }
 async function copyTranslation() {
@@ -389,41 +401,35 @@ function syncLoginItem() {
   return wasOpenedAtLogin
 }
 function setupIPC() {
-  handle(channels.get, () => snapshot())
-  handle(channels.settings, async (input) => {
+  handleRequest(channels.get, () => snapshot())
+  handleRequest(channels.settings, async (update) => {
     try {
-      await store.save(settingsUpdateSchema.parse(input))
+      await store.save(update)
     } catch {
-      throw new Error('設定を保存できませんでした。キーとショートカットを確認してください。')
+      throw new Error(settingsSaveError)
     }
     syncLoginItem()
     nativeTheme.themeSource = store.get().appearance
     refreshShortcuts()
     return snapshot()
   })
-  handle(channels.start, (input) => {
-    const text = z.string().max(1000000).parse(input)
+  handleRequest(channels.start, (text) => {
     void translate(text).catch(() => log('translation-failed'))
   })
-  handle(channels.recording, (input) => {
-    const { id, active } = z.object({ id: z.uuid(), active: z.boolean() }).parse(input)
+  handleRequest(channels.recording, ({ id, active }) => {
     if (active) startShortcutRecording(id)
     else endShortcutRecording(id)
   })
-  handle(channels.display, () => translation.display())
-  handle(channels.abort, (generation) => abort(z.number().int().nonnegative().parse(generation)))
-  handle(channels.copy, () => copyTranslation())
-  handle(channels.permissions, () =>
+  handleRequest(channels.display, () => translation.display())
+  handleRequest(channels.abort, (generation) => abort(generation))
+  handleRequest(channels.copy, () => copyTranslation())
+  handleRequest(channels.permissions, () =>
     shell.openExternal(
       'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
     ),
   )
-  handle(channels.link, async (input) => {
-    const url = z.string().url().parse(input)
-    if (/^https?:\/\//i.test(url)) await shell.openExternal(url)
-  })
-  handle(channels.selection, (input) => {
-    const { id, text } = z.object({ id: z.number(), text: z.string().max(1000000) }).parse(input)
+  handleRequest(channels.link, (url) => shell.openExternal(url))
+  handleRequest(channels.selection, ({ id, text }) => {
     selectionWaiters.get(id)?.(text)
   })
 }

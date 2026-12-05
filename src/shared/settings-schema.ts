@@ -34,15 +34,16 @@ export function loadSettings(value: unknown): Settings {
 }
 
 export const settingsPatchSchema = settingsSchema
-  .extend({ shortcuts: shortcutsSchema.partial() })
+  .extend({ shortcuts: shortcutsSchema.partial().strict() })
   .partial()
+  .strict()
 // An omitted key leaves storage alone. An empty string removes the stored key.
 const keyUpdateSchema = z.union([z.literal(''), z.string().max(1024).trim().min(1)])
-export const keyUpdatesSchema = z.object({
+export const keyUpdatesSchema = z.strictObject({
   groq: keyUpdateSchema.optional(),
   openai: keyUpdateSchema.optional(),
 })
-export const settingsUpdateSchema = z.object({
+export const settingsUpdateSchema = z.strictObject({
   settings: settingsPatchSchema.optional(),
   keys: keyUpdatesSchema,
 })
