@@ -1,0 +1,71 @@
+# Yakusu
+
+Yakusuは、読んでいる文章を選択したまま呼び出せるmacOS向けの翻訳アプリです。⌘Uで選択した文章を取り込み、原文の下に訳文と短い解説を表示します。原文はその場で編集して再翻訳できます。初期設定では日本語から英語へ、それ以外の言語から日本語へ翻訳します。言語は設定で変更できます。
+
+## 起動とビルド
+
+Apple Silicon、macOS 27、Node 26、npm、Xcode Command Line Toolsを使います。
+
+```sh
+npm ci
+npm run dev
+```
+
+型チェック、テスト、ビルドは別のターミナルで実行できます。
+
+```sh
+npm run typecheck
+npm test
+npm run build
+npm run dist
+```
+
+アプリは`dist/mac-arm64/Yakusu.app`にできます。公証はしません。`npm run dist`の最後に`scripts/sign.sh`が、`.signing/`に置いた自己署名の証明書でアプリを署名します。証明書は初回に作られ、以後は同じものを使います。ビルドし直して入れ替えます。`dev`は`.env`の`GROQ_API_KEY`と`OPENAI_API_KEY`を読みます。Electronの初回ダウンロードも行い、開発環境にある`ELECTRON_RUN_AS_NODE`を除いて起動します。
+
+Groqの`openai/gpt-oss-120b`を優先します。OpenAIキーがあれば、Groqキーがない場合や、応答の表示前にGroq側でレート制限や通信エラーが起きた場合に`gpt-6-luna`を使います。キーは設定画面で保存できます。ビルドしたアプリへ`.env`から取り込む場合は、Yakusuを終了して実行します。
+
+```sh
+env -u ELECTRON_RUN_AS_NODE dist/mac-arm64/Yakusu.app/Contents/MacOS/Yakusu --import-env "$PWD/.env"
+open dist/mac-arm64/Yakusu.app
+```
+
+取り込み時に表示するのは、保存したキーの名前だけです。配布ビルドは環境変数からキーを読みません。キーを含むファイルをリポジトリへ追加しないでください。
+
+## 操作
+
+- クイック翻訳は⌘U。ほかのアプリとキーが重なった場合は、設定で登録状況を確認してキーを変更できます。開発時は`YAKUSU_SHORTCUT='Command+Shift+Y' npm run dev`のように、この起動だけ変えられます。
+- アプリを開く・隠す操作は⌘⌃J。⌘Wと閉じるボタンは隠すだけです。⌘Qで終了します。
+- 送信は⌘Enter。設定でEnter送信に変えられます。翻訳中も次の文章を送れます。
+- 中断は右下のボタン、またはEscを500ms以内に2回。Escではウィンドウを閉じません。
+- 選択が無いときの⌘Cは訳文をコピーします。文字を選んだ場合は通常のコピーです。
+- 設定は右上のボタン、または⌘,。ショートカットのボタンを押してキーを記録できます。
+
+ターミナル外から起動するアプリにも、アクセシビリティの権限が必要です。設定の案内からシステム設定を開き、「デバイスの制御とデータへのアクセス」でYakusuを許可します。開発版とビルドしたアプリでは、権限の扱いが異なることがあります。`.signing/`を消すと証明書が変わり、権限の許可をやり直すことになります。
+
+## データの扱い
+
+翻訳する文章は、設定したAPIキーを使ってGroqまたはOpenAIに送信します。
+
+`~/Library/Application Support/Yakusu/`に保存します。
+
+| ファイル | 内容 |
+| --- | --- |
+| `settings.json` | 言語、キー操作、外観など。APIキーは含まない |
+| `keys.enc.json` | Electronの非同期safeStorageで暗号化したAPIキー。暗号鍵はmacOSキーチェーンで管理 |
+| `window.json` | 最後に隠したとき・終了したときの位置と大きさ |
+| `app.log` | ショートカット登録失敗などの短い診断コード |
+| `trace.jsonl` | `YAKUSU_TRACE=1`で起動した場合の翻訳時間 |
+
+トレースは1セッション1行です。`times`はショートカット処理または送信処理の開始からのmsで、`captureStart`、`captureEnd`、`windowShown`、`requestSent`、`responseHeaders`、`firstToken`、`done`を記録します。該当しない段階の項目はありません。モデル、文字数、結果コードも記録します。原文、訳文、APIキーは記録しません。`firstToken`はモデルのヘッダーを含む最初の本文トークンで、最初に表示された訳文の時刻とは異なります。
+
+```sh
+YAKUSU_TRACE=1 YAKUSU_SHORTCUT='Command+Shift+Y' npm run dev
+npm run helper
+node scripts/helper-smoke.mjs
+env -u ELECTRON_RUN_AS_NODE npx electron scripts/app-smoke.cjs
+node scripts/import-smoke.mjs
+```
+
+GUIスモークとキー取り込みの確認は `npm run build` の後に実行します。GUIスモークは一時プロファイルと模擬API応答を使い、翻訳結果と設定画面の動作を確かめます。
+
+実際のAPIで翻訳を確認するには、`.env` にAPIキーを設定して `npm run live-check` を実行します。

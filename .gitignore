@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+decisions.tsv
+node_modules/
+out/
+dist/
+resources/bin/yakusu-helper
+*.log
+.measure/
+.signing/
+.DS_Store
+*.tsbuildinfo
