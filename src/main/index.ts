@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   Menu,
   clipboard,
+  dialog,
   globalShortcut,
   ipcMain,
   nativeTheme,
@@ -31,13 +32,14 @@ import {
 } from '../shared/session'
 import { channels, type AppEvent, type AppSnapshot, type IPCContract } from '../shared/ipc'
 import type { ShortcutStatus, Permissions } from '../shared/settings'
-import { settingsUpdateSchema } from '../shared/settings-schema'
+import { keyUpdatesSchema, settingsUpdateSchema } from '../shared/settings-schema'
 
 app.setName('Yakusu')
 app.commandLine.appendSwitch('disable-features', 'MediaRouter')
 let quitting = false
 let window: BrowserWindow
 let store: SettingsStore
+let appliedLoginItem: boolean | undefined
 let helper: HelperClient
 let provider: ProviderService
 let generation = 0
@@ -64,10 +66,12 @@ type Trace = {
 let trace: Trace | null = null
 const traceEnabled = process.env.YAKUSU_TRACE === '1'
 const userData = app.getPath('userData')
-const log = (event: string) => {
-  void appendFile(join(userData, 'app.log'), `${new Date().toISOString()} ${event}\n`, {
+const writeDiagnostic = (event: string) =>
+  appendFile(join(userData, 'app.log'), `${new Date().toISOString()} ${event}\n`, {
     mode: 0o600,
-  }).catch(() => {})
+  })
+const log = (event: string) => {
+  void writeDiagnostic(event).catch(() => {})
 }
 function emit(event: AppEvent) {
   if (window && !window.isDestroyed()) window.webContents.send(channels.event, event)
@@ -332,7 +336,16 @@ async function translate(source: string, context = begin(false)) {
 }
 async function snapshot(): Promise<AppSnapshot> {
   await Promise.all([refreshPermissions(), store.unlock()])
-  return { settings: store.get(), shortcuts, permissions, session, keyPhrase: phrase }
+  const settings = store.get()
+  return {
+    settings,
+    keys: store.keyAvailability(),
+    loginItemPending: appliedLoginItem !== settings.launchAtLogin,
+    shortcuts,
+    permissions,
+    session,
+    keyPhrase: phrase,
+  }
 }
 function handle<K extends keyof IPCContract>(
   channel: K,
@@ -352,24 +365,38 @@ async function copyTranslation() {
     emit({ kind: 'copied' })
   }
 }
+function syncLoginItem() {
+  const options = { args: ['--autostart'] }
+  const openAtLogin = store.get().launchAtLogin
+  const matches = (item: ReturnType<typeof app.getLoginItemSettings>) =>
+    item.openAtLogin === openAtLogin && item.status !== 'requires-approval'
+  let wasOpenedAtLogin = false
+  try {
+    const item = app.getLoginItemSettings(options)
+    wasOpenedAtLogin = item.wasOpenedAtLogin
+    if (matches(item)) appliedLoginItem = openAtLogin
+    else {
+      app.setLoginItemSettings({ ...options, openAtLogin })
+      appliedLoginItem = matches(app.getLoginItemSettings(options)) ? openAtLogin : undefined
+    }
+  } catch {
+    appliedLoginItem = undefined
+  }
+  if (appliedLoginItem === undefined) log('login-item-apply-failed')
+  return wasOpenedAtLogin
+}
 function setupIPC() {
   handle(channels.get, () => snapshot())
   handle(channels.settings, async (input) => {
     try {
-      const previous = store.get()
-      const update = settingsUpdateSchema.parse(input)
-      if (update.settings.launchAtLogin !== previous.launchAtLogin)
-        app.setLoginItemSettings({
-          openAtLogin: update.settings.launchAtLogin,
-          args: ['--autostart'],
-        })
-      const settings = await store.save(update)
-      nativeTheme.themeSource = settings.appearance
-      registerShortcuts()
-      return snapshot()
+      await store.save(settingsUpdateSchema.parse(input))
     } catch {
       throw new Error('設定を保存できませんでした。キーとショートカットを確認してください。')
     }
+    syncLoginItem()
+    nativeTheme.themeSource = store.get().appearance
+    registerShortcuts()
+    return snapshot()
   })
   handle(channels.start, (input) => {
     const text = z.string().max(1000000).parse(input)
@@ -454,38 +481,39 @@ async function createWindow() {
   if (process.env.ELECTRON_RENDERER_URL) await window.loadURL(process.env.ELECTRON_RENDERER_URL)
   else await window.loadFile(join(__dirname, '../renderer/index.html'))
 }
+class SettingsLoadError extends Error {}
+
 async function main() {
   await mkdir(userData, { recursive: true })
-  store = new SettingsStore(
-    userData,
-    app.isPackaged ? {} : { groq: process.env.GROQ_API_KEY, openai: process.env.OPENAI_API_KEY },
-  )
-  await store.unlock()
-  const importIndex = process.argv.indexOf('--import-env')
+  try {
+    store = new SettingsStore(
+      userData,
+      app.isPackaged ? {} : { groq: process.env.GROQ_API_KEY, openai: process.env.OPENAI_API_KEY },
+    )
+  } catch {
+    throw new SettingsLoadError()
+  }
   if (importIndex >= 0) {
-    try {
-      const values = parseEnv(
-        await readFile(
-          z
-            .string()
-            .min(1)
-            .parse(process.argv[importIndex + 1]),
-          'utf8',
-        ),
-      )
-      const keys = {
-        ...(values.GROQ_API_KEY ? { groq: values.GROQ_API_KEY } : {}),
-        ...(values.OPENAI_API_KEY ? { openai: values.OPENAI_API_KEY } : {}),
-      }
-      await store.save({ settings: store.get(), keys })
-      process.stdout.write(`Stored: ${Object.keys(keys).join(', ') || 'none'}\n`)
-      app.exit(0)
-    } catch {
-      process.stderr.write('Key import failed. Check the file and encryption availability.\n')
-      app.exit(1)
-    }
+    const values = parseEnv(
+      await readFile(
+        z
+          .string()
+          .min(1)
+          .parse(process.argv[importIndex + 1]),
+        'utf8',
+      ),
+    )
+    const keys = keyUpdatesSchema.parse({
+      ...(values.GROQ_API_KEY ? { groq: values.GROQ_API_KEY } : {}),
+      ...(values.OPENAI_API_KEY ? { openai: values.OPENAI_API_KEY } : {}),
+    })
+    await store.save({ keys })
+    process.stdout.write(`Stored: ${Object.keys(keys).join(', ') || 'none'}\n`, () => app.exit(0))
     return
   }
+  await store.migrate().catch(() => log('settings-migration-failed'))
+  const wasOpenedAtLogin = syncLoginItem()
+  await store.unlock()
   nativeTheme.themeSource = store.get().appearance
   const helperPath = app.isPackaged
     ? join(process.resourcesPath, 'bin/yakusu-helper')
@@ -579,8 +607,7 @@ async function main() {
   })
   screen.on('display-removed', ensureOnScreen)
   screen.on('display-metrics-changed', ensureOnScreen)
-  if (!process.argv.includes('--autostart') && !app.getLoginItemSettings().wasOpenedAtLogin)
-    bringForward()
+  if (!process.argv.includes('--autostart') && !wasOpenedAtLogin) bringForward()
 }
 app.on('before-quit', () => {
   quitting = true
@@ -593,17 +620,38 @@ app.on('window-all-closed', () => {})
 app.on('activate', () => {
   if (window) bringForward()
 })
-const importing = process.argv.includes('--import-env')
-if (!importing && !app.requestSingleInstanceLock()) app.quit()
-else {
-  app.on('second-instance', () => {
-    if (window) bringForward()
+const importIndex = process.argv.indexOf('--import-env')
+if (!app.requestSingleInstanceLock()) {
+  if (importIndex >= 0) {
+    process.stderr.write('Yakusu is already running. Quit Yakusu and run the import again.\n', () =>
+      app.exit(1),
+    )
+  } else app.quit()
+} else {
+  app.on('second-instance', (_event, args) => {
+    if (window && !args.includes('--import-env')) bringForward()
   })
   void app
     .whenReady()
     .then(main)
-    .catch(() => {
-      log('startup-failed')
-      app.exit(1)
+    .catch(async (error: unknown) => {
+      const settingsFailed = error instanceof SettingsLoadError
+      await writeDiagnostic(settingsFailed ? 'settings-load-failed' : 'startup-failed').catch(
+        () => {},
+      )
+      if (importIndex >= 0) {
+        const message = settingsFailed
+          ? 'Key import failed. Yakusu could not read its saved settings.\n'
+          : 'Key import failed. Check the file and encryption availability.\n'
+        process.stderr.write(message, () => app.exit(1))
+      } else {
+        dialog.showErrorBox(
+          'Yakusuを起動できませんでした',
+          settingsFailed
+            ? '保存済みの設定を読み込めませんでした。設定ファイルの破損や、このバージョンが対応していない形式が原因の可能性があります。'
+            : 'アプリの診断ログを確認してください。',
+        )
+        app.exit(1)
+      }
     })
 }

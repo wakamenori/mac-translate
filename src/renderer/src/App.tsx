@@ -9,7 +9,13 @@ import {
   type TranslationSession,
   type KeyPhraseState,
 } from '../../shared/session'
-import { defaultSettings, type Settings } from '../../shared/settings'
+import {
+  applySettingsPatch,
+  defaultSettings,
+  type KeyUpdates,
+  type Settings,
+  type SettingsPatch,
+} from '../../shared/settings'
 
 declare global {
   interface Window {
@@ -635,14 +641,15 @@ function SettingsPanel({
   onClose: () => void
   onSave: (value: AppSnapshot) => void
 }) {
-  const [draft, setDraft] = useState(snapshot.settings)
+  const [changes, setChanges] = useState<SettingsPatch>({})
+  const draft = applySettingsPatch(snapshot.settings, changes)
   const [groq, setGroq] = useState(''),
     [openai, setOpenai] = useState('')
   const [recording, setRecording] = useState<'quick' | 'open' | null>(null)
   const [message, setMessage] = useState(''),
     [saving, setSaving] = useState(false)
-  const change = <K extends keyof Settings>(key: K, value: Settings[K]) =>
-    setDraft((current) => ({ ...current, [key]: value }))
+  const change = <K extends Exclude<keyof Settings, 'shortcuts'>>(key: K, value: Settings[K]) =>
+    setChanges((current) => ({ ...current, [key]: value }))
   useEffect(() => {
     void window.yakusu
       .invoke(channels.recording, recording !== null)
@@ -676,18 +683,23 @@ function SettingsPanel({
           : event.key.startsWith('Arrow')
             ? event.key.slice(5)
             : event.key
-    change('shortcuts', { ...draft.shortcuts, [key]: [...modifiers, keyName].join('+') })
+    setChanges((current) => ({
+      ...current,
+      shortcuts: { ...current.shortcuts, [key]: [...modifiers, keyName].join('+') },
+    }))
     setRecording(null)
   }
   const save = async () => {
     setSaving(true)
     setMessage('')
     try {
-      const next = await window.yakusu.invoke(channels.settings, {
-        settings: draft,
-        keys: { ...(groq ? { groq } : {}), ...(openai ? { openai } : {}) },
-      })
+      const keys: KeyUpdates = {
+        ...(groq.trim() ? { groq } : {}),
+        ...(openai.trim() ? { openai } : {}),
+      }
+      const next = await window.yakusu.invoke(channels.settings, { settings: changes, keys })
       onSave(next)
+      setChanges({})
       setGroq('')
       setOpenai('')
       setMessage('保存しました')
@@ -713,12 +725,15 @@ function SettingsPanel({
             <Icon name="close" size={16} />
           </button>
         </div>
-        <div className="settings-body">
+        <div className="settings-body" inert={saving}>
           <h2>ことば</h2>
           {(['yourLanguage', 'translationLanguage'] as const).map((key, index) => (
             <label className="setting-row" key={key}>
               {index === 0 ? 'あなたの言語' : '翻訳言語'}
               <select value={draft[key]} onChange={(event) => change(key, event.target.value)}>
+                {!languages.includes(draft[key]) && (
+                  <option value={draft[key]}>{languageName(draft[key])}</option>
+                )}
                 {languages.map((code) => (
                   <option key={code} value={code}>
                     {languageName(code)}
@@ -769,6 +784,11 @@ function SettingsPanel({
               onChange={(event) => change('launchAtLogin', event.target.checked)}
             />
           </label>
+          {snapshot.loginItemPending && (
+            <p className="small warning" role="status">
+              ログイン時の起動設定を反映できませんでした。次回の起動時に再試行します。
+            </p>
+          )}
           <label className="setting-row">
             外観
             <select
@@ -790,7 +810,7 @@ function SettingsPanel({
             キーはMacの暗号化機能で保存します。文章は翻訳先のプロバイダへ直接送ります。
           </p>
           <label className="key-field">
-            Groq <span>{snapshot.settings.keys.groq ? '設定済み' : '未設定'}</span>
+            Groq <span>{snapshot.keys.groq ? '設定済み' : '未設定'}</span>
             <input
               type="password"
               autoComplete="off"
@@ -800,7 +820,7 @@ function SettingsPanel({
             />
           </label>
           <label className="key-field">
-            OpenAI <span>{snapshot.settings.keys.openai ? '設定済み' : '未設定'}</span>
+            OpenAI <span>{snapshot.keys.openai ? '設定済み' : '未設定'}</span>
             <input
               type="password"
               autoComplete="off"

@@ -1,7 +1,15 @@
-import type { Settings, SettingsUpdate, Permissions, ShortcutStatus } from './settings'
+import type {
+  Settings,
+  SettingsUpdate,
+  KeyAvailability,
+  Permissions,
+  ShortcutStatus,
+} from './settings'
 import type { TranslationSession, SessionAction, KeyPhraseState } from './session'
 export type AppSnapshot = {
   settings: Settings
+  keys: KeyAvailability
+  loginItemPending: boolean
   permissions: Permissions
   shortcuts: ShortcutStatus
   session: TranslationSession
