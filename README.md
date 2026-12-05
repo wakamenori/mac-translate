@@ -11,11 +11,11 @@ npm ci
 npm run dev
 ```
 
-型チェック、テスト、ビルドは別のターミナルで実行できます。
+`npm run check`で整形、Lint、型チェック、ユニットテストを確認できます。`npm run format`で整形できます。
 
 ```sh
-npm run typecheck
-npm test
+npm run check
+npm run audit
 npm run build
 npm run dist
 ```
@@ -62,10 +62,11 @@ open dist/mac-arm64/Yakusu.app
 YAKUSU_TRACE=1 YAKUSU_SHORTCUT='Command+Shift+Y' npm run dev
 npm run helper
 node scripts/helper-smoke.mjs
-env -u ELECTRON_RUN_AS_NODE npx electron scripts/app-smoke.cjs
+node node_modules/electron/install.js
+npm run smoke
 node scripts/import-smoke.mjs
 ```
 
-GUIスモークとキー取り込みの確認は `npm run build` の後に実行します。GUIスモークは一時プロファイルと模擬API応答を使い、翻訳結果と設定画面の動作を確かめます。
+GUIスモークとキー取り込みの確認は`npm run build`の後に実行します。GUIスモークは一時プロファイルと模擬API応答を使い、翻訳結果と設定画面の動作を確かめます。キーチェーン、クリップボード、グローバルショートカットはテスト用の代替処理を使います。
 
 実際のAPIで翻訳を確認するには、`.env` にAPIキーを設定して `npm run live-check` を実行します。

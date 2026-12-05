@@ -27,7 +27,7 @@ export function parseOutput(raw: string, complete = false, sourceHasBullets = fa
     if (end < 0 && !complete) return { direction, translation: '', explanation: [] }
     const line = end < 0 ? text : text.slice(0, end)
     const header = /^<<([\w-]+)>([\w-]+)>>\s*$/.exec(line)
-    if (header) direction = { source: header[1], target: header[2] }
+    if (header?.[1] && header[2]) direction = { source: header[1], target: header[2] }
     if (header || /^<<.*>>\s*$/.test(line)) text = end < 0 ? '' : text.slice(end + 1)
   }
   if (!complete) text = text.replace(/\n-{1,3}[ \t]*$/, '')
@@ -41,7 +41,8 @@ export function parseOutput(raw: string, complete = false, sourceHasBullets = fa
     }
   const firstText = lines.findIndex((line) => line.trim() !== '')
   const firstBullet = lines.findIndex((line, index) => index > firstText && bullet.test(line))
-  if (sourceHasBullets || firstText < 0 || firstBullet < 0 || bullet.test(lines[firstText]))
+  const firstLine = lines[firstText]
+  if (sourceHasBullets || firstLine === undefined || firstBullet < 0 || bullet.test(firstLine))
     return { direction, translation: lines.join('\n').trim(), explanation: [] }
   return {
     direction,

@@ -127,7 +127,9 @@ function FadeText({ text }: { text: string }) {
         href={url}
         onClick={(event) => {
           event.preventDefault()
-          void window.yakusu.invoke(channels.link, url)
+          void window.yakusu
+            .invoke(channels.link, url)
+            .catch(() => console.warn('open-link-failed'))
         }}
       >
         {spans(start, start + url.length)}
@@ -217,7 +219,7 @@ export function App() {
           )
           break
         case 'settings':
-          void refresh().catch(() => {})
+          void refresh().catch(() => console.warn('settings-refresh-failed'))
           break
         case 'copied':
           setCopied(true)
@@ -235,7 +237,9 @@ export function App() {
           textarea.current?.focus({ preventScroll: true })
           break
         case 'selection':
-          void window.yakusu.invoke(channels.selection, { id: event.id, text: selectedText() })
+          void window.yakusu
+            .invoke(channels.selection, { id: event.id, text: selectedText() })
+            .catch(() => console.warn('selection-reply-failed'))
           break
       }
     })
@@ -275,12 +279,21 @@ export function App() {
   useEffect(() => {
     if (session.kind === 'error' && session.missingKeys) setSettingsOpen(true)
   }, [session.kind])
-  const copy = async () => {
+  const copy = () => {
     if (!parsed.translation) return
-    await window.yakusu.invoke(channels.copy, undefined)
-    setCopied(true)
-    if (copyTimer.current) clearTimeout(copyTimer.current)
-    copyTimer.current = setTimeout(() => setCopied(false), 1600)
+    void window.yakusu
+      .invoke(channels.copy, undefined)
+      .then(() => {
+        setCopied(true)
+        if (copyTimer.current) clearTimeout(copyTimer.current)
+        copyTimer.current = setTimeout(() => setCopied(false), 1600)
+      })
+      .catch(() => setConnectionError('コピーできませんでした'))
+  }
+  const abortTranslation = () => {
+    void window.yakusu
+      .invoke(channels.abort, undefined)
+      .catch(() => setConnectionError('翻訳を中断できませんでした'))
   }
   useEffect(() => {
     let lastEscape = -Infinity
@@ -291,8 +304,7 @@ export function App() {
           setSettingsOpen(false)
           return
         }
-        if (performance.now() - lastEscape < 500 && busy)
-          void window.yakusu.invoke(channels.abort, undefined)
+        if (performance.now() - lastEscape < 500 && busy) abortTranslation()
         lastEscape = performance.now()
       }
       if (
@@ -302,24 +314,24 @@ export function App() {
         parsed.translation
       ) {
         event.preventDefault()
-        void copy()
+        copy()
       }
     }
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
   }, [busy, parsed.translation, settingsOpen])
-  const translateText = (text: string) => {
-    if (!text.trim()) return
-    setInput(text)
+  const submit = (text: string) => {
     void window.yakusu
       .invoke(channels.start, text)
       .catch(() => setConnectionError('送信できませんでした'))
   }
+  const translateText = (text: string) => {
+    if (!text.trim()) return
+    setInput(text)
+    submit(text)
+  }
   const send = () => {
-    if (input.trim())
-      void window.yakusu
-        .invoke(channels.start, input)
-        .catch(() => setConnectionError('送信できませんでした'))
+    if (input.trim()) submit(input)
   }
   const submitKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.key !== 'Enter') return
@@ -378,9 +390,7 @@ export function App() {
             title="訳文をコピー ⌘C"
             aria-label="訳文をコピー"
             disabled={!parsed.translation}
-            onClick={() => {
-              void copy()
-            }}
+            onClick={copy}
           >
             <Icon name="copy" size={14} />
             <span>コピー</span>
@@ -546,12 +556,7 @@ export function App() {
                   </button>
                 ) : (
                   session.retryable && (
-                    <button
-                      className="error-action-btn"
-                      onClick={() => {
-                        void window.yakusu.invoke(channels.start, session.source)
-                      }}
-                    >
+                    <button className="error-action-btn" onClick={() => submit(session.source)}>
                       もう一度
                     </button>
                   )
@@ -576,12 +581,7 @@ export function App() {
           ) : session.kind === 'aborted' ? (
             <span className="footer-status">中断しました</span>
           ) : session.kind === 'done' && parsed.translation ? (
-            <button
-              className="footer-copy-btn"
-              onClick={() => {
-                void copy()
-              }}
-            >
+            <button className="footer-copy-btn" onClick={copy}>
               <span>コピー</span>
               <kbd className="kbd">⌘C</kbd>
             </button>
@@ -593,12 +593,7 @@ export function App() {
         </div>
         <div className="footer-right">
           {busy ? (
-            <button
-              className="abort-btn"
-              onClick={() => {
-                void window.yakusu.invoke(channels.abort, undefined)
-              }}
-            >
+            <button className="abort-btn" onClick={abortTranslation}>
               <span>中断する</span>
               <kbd className="kbd">Esc ×2</kbd>
             </button>
@@ -649,7 +644,9 @@ function SettingsPanel({
   const change = <K extends keyof Settings>(key: K, value: Settings[K]) =>
     setDraft((current) => ({ ...current, [key]: value }))
   useEffect(() => {
-    void window.yakusu.invoke('shortcuts:recording', recording !== null)
+    void window.yakusu
+      .invoke(channels.recording, recording !== null)
+      .catch(() => setMessage('ショートカットの記録状態を変更できませんでした'))
   }, [recording])
   const record = (event: KeyboardEvent, key: 'quick' | 'open') => {
     if (recording !== key) return
@@ -694,8 +691,6 @@ function SettingsPanel({
       setGroq('')
       setOpenai('')
       setMessage('保存しました')
-    } catch {
-      setMessage('保存できませんでした。もう一度お試しください')
     } finally {
       setSaving(false)
     }
@@ -826,7 +821,9 @@ function SettingsPanel({
           <button
             className="secondary-button"
             onClick={() => {
-              void window.yakusu.invoke(channels.permissions, undefined)
+              void window.yakusu
+                .invoke(channels.permissions, undefined)
+                .catch(() => setMessage('システム設定を開けませんでした'))
             }}
           >
             システム設定をひらく
@@ -837,7 +834,7 @@ function SettingsPanel({
           <button
             className="primary-button"
             onClick={() => {
-              void save()
+              void save().catch(() => setMessage('保存できませんでした。もう一度お試しください'))
             }}
             disabled={saving}
           >

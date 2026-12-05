@@ -9,10 +9,10 @@ export type Provider = (typeof providers)[number]
 const encryptedSchema = z.object({ groq: z.string().optional(), openai: z.string().optional() })
 export class SettingsStore {
   private settings = structuredClone(defaultSettings)
-  private stored: Partial<Record<Provider, string>> = {}
+  private stored: z.infer<typeof encryptedSchema> = {}
   constructor(
     private directory: string,
-    private environment: Partial<Record<Provider, string>>,
+    private environment: Partial<Record<Provider, string | undefined>>,
   ) {
     mkdirSync(directory, { recursive: true })
     const settingsPath = join(directory, 'settings.json')

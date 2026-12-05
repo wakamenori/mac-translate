@@ -13,7 +13,13 @@
     "test": "vitest run",
     "build": "npm run helper && electron-vite build",
     "dist": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --dir && scripts/sign.sh",
-    "live-check": "env -u ELECTRON_RUN_AS_NODE node --env-file=.env node_modules/electron/cli.js scripts/live-check.cjs"
+    "live-check": "env -u ELECTRON_RUN_AS_NODE node --env-file=.env node_modules/electron/cli.js scripts/live-check.cjs",
+    "format": "oxfmt --write . && xcrun swift-format format -i -r native",
+    "format:check": "oxfmt --check . && xcrun swift-format lint --strict -r native",
+    "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives src tests electron.vite.config.ts vitest.config.ts",
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm test",
+    "smoke": "env -u ELECTRON_RUN_AS_NODE electron scripts/app-smoke.cjs",
+    "audit": "npm audit --include=dev --include=optional --include=peer --audit-level=high"
   },
   "build": {
     "appId": "local.yakusu",
@@ -62,9 +68,20 @@
     "electron": "^45.6.0",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
+    "oxfmt": "^0.81.0",
+    "oxlint": "^1.96.0",
+    "oxlint-tsgolint": "^7.0.2009",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "tar": "^8.1.3"
+    },
+    "node-gyp": {
+      "tar": "^8.1.3"
+    }
   }
 }

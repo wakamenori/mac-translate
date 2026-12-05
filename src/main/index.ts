@@ -164,7 +164,7 @@ function registerShortcuts() {
     quick: {
       accelerator: quick,
       registered: register(quick, () => {
-        void quickTranslate()
+        void quickTranslate().catch(() => log('quick-translation-failed'))
       }),
     },
     open: {
@@ -219,7 +219,7 @@ async function quickTranslate() {
   context.current.captureReason = result.ok ? 'ok' : result.reason
   if (context.id !== generation || context.signal.aborted) return
   if (result.ok) {
-    void translate(result.text, context)
+    void translate(result.text, context).catch(() => log('translation-failed'))
     bringForward()
   } else {
     action({ kind: 'reset', generation })
@@ -336,21 +336,19 @@ async function snapshot(): Promise<AppSnapshot> {
 }
 function handle<K extends keyof IPCContract>(
   channel: K,
-  callback: (
-    input: IPCContract[K]['request'],
-  ) => Promise<IPCContract[K]['response']> | IPCContract[K]['response'],
+  callback: (input: unknown) => Promise<IPCContract[K]['response']> | IPCContract[K]['response'],
 ) {
-  ipcMain.handle(channel, (event, input) => {
+  ipcMain.handle(channel, (event, input: unknown) => {
     if (event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
       throw new Error('invalid-sender')
     return callback(input)
   })
 }
-function copyTranslation() {
+async function copyTranslation() {
   if (!('raw' in session)) return
   const text = parseOutput(session.raw, true, hasBulletLines(session.source)).translation
   if (text) {
-    clipboard.writeText(text)
+    await clipboard.writeText(text)
     emit({ kind: 'copied' })
   }
 }
@@ -375,7 +373,7 @@ function setupIPC() {
   })
   handle(channels.start, (input) => {
     const text = z.string().max(1000000).parse(input)
-    void translate(text)
+    void translate(text).catch(() => log('translation-failed'))
   })
   // While the settings panel records a key combination, the global shortcuts must not swallow it.
   handle(channels.recording, (input) => {
@@ -404,6 +402,11 @@ const boundsSchema = z.object({
   width: z.number().min(640),
   height: z.number().min(580),
 })
+function saveWindowBounds() {
+  void writeFile(join(userData, 'window.json'), JSON.stringify(window.getBounds()), {
+    mode: 0o600,
+  }).catch(() => log('window-bounds-save-failed'))
+}
 async function createWindow() {
   let bounds = { width: 700, height: 640 }
   try {
@@ -440,13 +443,11 @@ async function createWindow() {
   window.on('focus', () => {
     provider.warm()
     emit({ kind: 'focusInput', clear: false })
-    void refreshPermissions().then(() => emit({ kind: 'settings' }))
+    void refreshPermissions()
+      .then(() => emit({ kind: 'settings' }))
+      .catch(() => log('permission-refresh-failed'))
   })
-  window.on('hide', () => {
-    void writeFile(join(userData, 'window.json'), JSON.stringify(window.getBounds()), {
-      mode: 0o600,
-    })
-  })
+  window.on('hide', saveWindowBounds)
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   setupIPC()
@@ -542,9 +543,13 @@ async function main() {
           {
             label: 'コピー',
             accelerator: 'Command+C',
-            click: async () => {
-              if (await ownSelection()) window.webContents.copy()
-              else copyTranslation()
+            click: () => {
+              void ownSelection()
+                .then((text) => {
+                  if (text) return window.webContents.copy()
+                  return copyTranslation()
+                })
+                .catch(() => log('menu-copy-failed'))
             },
           },
           { label: 'ペースト', role: 'paste' },
@@ -581,10 +586,7 @@ app.on('before-quit', () => {
   quitting = true
   abort()
   globalShortcut.unregisterAll()
-  if (window && !window.isDestroyed())
-    void writeFile(join(userData, 'window.json'), JSON.stringify(window.getBounds()), {
-      mode: 0o600,
-    })
+  if (window && !window.isDestroyed()) saveWindowBounds()
   helper?.stop()
 })
 app.on('window-all-closed', () => {})

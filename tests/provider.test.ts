@@ -1,12 +1,18 @@
+import assert from 'node:assert/strict'
 import { expect, it, vi } from 'vitest'
-import { ProviderService } from '../src/main/provider'
+import { ProviderService, type ProviderHooks } from '../src/main/provider'
 const body = (text: string) =>
   new Response(text, { headers: { 'content-type': 'text/event-stream' } })
 const token = (value: string) =>
   `data: ${JSON.stringify({ choices: [{ delta: { content: value } }] })}\n\n`
-const makeHooks = () => ({ meta: vi.fn(), text: vi.fn(), mark: vi.fn() })
+type Request = NonNullable<ConstructorParameters<typeof ProviderService>[1]>
+const makeHooks = () => ({
+  meta: vi.fn<ProviderHooks['meta']>(),
+  text: vi.fn<ProviderHooks['text']>(),
+  mark: vi.fn<ProviderHooks['mark']>(),
+})
 it('streams content immediately and requires a done marker', async () => {
-  const request = vi.fn().mockResolvedValue(body(token('hello') + 'data: [DONE]\n\n'))
+  const request = vi.fn<Request>().mockResolvedValue(body(token('hello') + 'data: [DONE]\n\n'))
   const service = new ProviderService(() => 'fake', request)
   const hooks = makeHooks()
   await service.translate({
@@ -17,12 +23,14 @@ it('streams content immediately and requires a done marker', async () => {
     hooks,
   })
   expect(hooks.text).toHaveBeenCalledWith('hello')
-  expect(hooks.mark.mock.calls.map((call) => call[0])).toEqual([
+  expect(hooks.mark.mock.calls.map(([event]) => event)).toEqual([
     'requestSent',
     'responseHeaders',
     'firstToken',
   ])
-  expect(JSON.parse(request.mock.calls[0][1].body)).toMatchObject({
+  const payload = request.mock.calls[0]?.[1].body
+  assert.ok(typeof payload === 'string')
+  expect(JSON.parse(payload)).toMatchObject({
     model: 'openai/gpt-oss-120b',
     reasoning_effort: 'low',
     include_reasoning: false,
@@ -32,7 +40,7 @@ it('streams content immediately and requires a done marker', async () => {
 })
 it('falls back once on Groq 429 with the correct OpenAI request', async () => {
   const request = vi
-    .fn()
+    .fn<Request>()
     .mockResolvedValueOnce(new Response('', { status: 429 }))
     .mockResolvedValueOnce(body(token('ok') + 'data: [DONE]\n\n'))
   const service = new ProviderService(() => 'fake', request),
@@ -45,12 +53,17 @@ it('falls back once on Groq 429 with the correct OpenAI request', async () => {
     hooks,
   })
   expect(request).toHaveBeenCalledTimes(2)
-  expect(request.mock.calls[1][0]).toBe('https://api.openai.com/v1/chat/completions')
-  expect(JSON.parse(request.mock.calls[1][1].body)).toMatchObject({
+  expect(request.mock.calls[1]?.[0]).toBe('https://api.openai.com/v1/chat/completions')
+  const payload = request.mock.calls[1]?.[1].body
+  assert.ok(typeof payload === 'string')
+  expect(JSON.parse(payload)).toMatchObject({
     model: 'gpt-6-luna',
     max_completion_tokens: 65_536,
   })
-  expect(hooks.meta.mock.calls[1][0]).toMatchObject({ fallback: true, model: 'gpt-6-luna' })
+  expect(hooks.meta).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({ fallback: true, model: 'gpt-6-luna' }),
+  )
 })
 it('does not mix fallback output after the first token or accept EOF as done', async () => {
   const request = vi.fn().mockResolvedValue(body(token('partial')))
@@ -107,5 +120,5 @@ it('uses OpenAI when the Groq key is absent and honors abort', async () => {
     }),
   ).rejects.toThrow('aborted')
   expect(request).toHaveBeenCalledTimes(1)
-  expect(request.mock.calls[0][0]).toBe('https://api.openai.com/v1/chat/completions')
+  expect(request.mock.calls[0]?.[0]).toBe('https://api.openai.com/v1/chat/completions')
 })
