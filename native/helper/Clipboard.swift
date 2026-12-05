@@ -17,8 +17,9 @@ func captureSelection(
   prepareCopy: () throws(CaptureFailure) -> () -> Void
 ) -> CaptureResult {
   let initialCount = board.changeCount
-  let types = board.types ?? []
-  let originals = board.pasteboardItems ?? []
+  guard let types = board.types, let originals = board.pasteboardItems else {
+    return .failure(.unreadableClipboard)
+  }
   guard board.changeCount == initialCount else { return .failure(.changedBeforeCopy) }
   guard types.isEmpty || !originals.isEmpty else { return .failure(.unreadableClipboard) }
   var snapshot: [NSPasteboardItem] = []

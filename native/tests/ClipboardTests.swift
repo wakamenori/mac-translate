@@ -4,6 +4,7 @@ private final class TestPasteboard: CapturePasteboard {
   private let board = NSPasteboard.withUniqueName()
 
   var hidesItems = false
+  var hidesTypes = false
   var afterSnapshotRead: (() -> Void)?
   var afterTextRead: (() -> Void)?
   var afterClear: (() -> Void)?
@@ -17,7 +18,7 @@ private final class TestPasteboard: CapturePasteboard {
   }
 
   var changeCount: Int { board.changeCount }
-  var types: [NSPasteboard.PasteboardType]? { board.types }
+  var types: [NSPasteboard.PasteboardType]? { hidesTypes ? nil : board.types }
 
   var pasteboardItems: [NSPasteboardItem]? {
     defer {
@@ -87,6 +88,23 @@ struct ClipboardTests {
       preconditionFailure("accepted an unreadable clipboard")
     }
     precondition(unreadable.text == "original" && unreadable.changeCount == unreadableCount)
+
+    unreadable.hidesTypes = true
+    let hiddenMetadata = captureSelection(on: unreadable) {
+      preconditionFailure("prepared copy with unreadable metadata")
+    }
+    guard case .failure(.unreadableClipboard) = hiddenMetadata else {
+      preconditionFailure("treated missing metadata as an empty clipboard")
+    }
+    precondition(unreadable.text == "original" && unreadable.changeCount == unreadableCount)
+
+    let empty = TestPasteboard()
+    _ = empty.clearContents()
+    let fromEmpty = captureSelection(on: empty) { { empty.replace("selection") } }
+    guard case .success("selection") = fromEmpty else {
+      preconditionFailure("blank clipboard prevented capture")
+    }
+    precondition(empty.pasteboardItems?.isEmpty == true)
 
     let duringSnapshot = TestPasteboard()
     duringSnapshot.afterSnapshotRead = { duringSnapshot.replace("external") }
