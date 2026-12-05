@@ -8,7 +8,7 @@
   "private": true,
   "scripts": {
     "dev": "node node_modules/electron/install.js && npm run helper && env -u ELECTRON_RUN_AS_NODE node --env-file-if-exists=.env node_modules/electron-vite/bin/electron-vite.js dev",
-    "helper": "mkdir -p resources/bin && swiftc -O native/helper/main.swift -o resources/bin/yakusu-helper",
+    "helper": "mkdir -p resources/bin && swiftc -swift-version 6 -warnings-as-errors -O native/helper/*.swift -o resources/bin/yakusu-helper",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "npm run helper && electron-vite build",

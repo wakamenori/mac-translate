@@ -21,19 +21,20 @@ it('correlates out-of-order split responses and ignores malformed lines', async 
   expect(await b).toEqual({ accessibility: true, postEvent: false })
   client.stop()
 })
-it('rejects timeout, child exit and invalid result schemas', async () => {
+it('rejects a timeout, an invalid result and requests during or after child exit', async () => {
   vi.useFakeTimers()
   const child = fakeChild(),
     client = new HelperClient(child)
   const a = expect(client.request('frontmost', undefined, 10)).rejects.toThrow('helper-timeout')
   await vi.advanceTimersByTimeAsync(11)
   await a
-  const b = expect(client.request('permissions')).rejects.toThrow('helper-unavailable')
-  child.emit('exit')
+  const b = expect(client.request('frontmost')).rejects.toThrow('bundleId')
+  child.stdout.write('{"id":2,"result":{"bundleId":5}}\n')
   await b
-  const c = expect(client.request('frontmost')).rejects.toThrow()
-  child.stdout.write('{"id":3,"result":{"bundleId":5}}\n')
+  const c = expect(client.request('permissions')).rejects.toThrow('helper-unavailable')
+  child.emit('exit')
   await c
+  await expect(client.request('frontmost')).rejects.toThrow('helper-unavailable')
   client.stop()
   vi.useRealTimers()
 })
