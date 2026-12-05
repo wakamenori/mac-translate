@@ -21,15 +21,8 @@ import { HelperClient } from './helper'
 import { SettingsStore } from './settings'
 import { ProviderError, ProviderService } from './provider'
 import { buildPrompt, decideDirection, guessDirection, inputKind } from '../shared/prompts'
-import { hasBulletLines, parseOutput } from '../shared/parser'
-import {
-  initialSession,
-  sessionReducer,
-  type SessionAction,
-  type TranslationSession,
-  type KeyPhraseState,
-  type Meta,
-} from '../shared/session'
+import type { SessionStart } from '../shared/session'
+import { TranslationState, type TranslationRequest } from './translation-state'
 import { channels, type AppEvent, type AppSnapshot, type IPCContract } from '../shared/ipc'
 import type { ShortcutStatus, Permissions } from '../shared/settings'
 import { keyUpdatesSchema, settingsUpdateSchema } from '../shared/settings-schema'
@@ -42,11 +35,9 @@ let store: SettingsStore
 let appliedLoginItem: boolean | undefined
 let helper: HelperClient
 let provider: ProviderService
-let generation = 0
-let session: TranslationSession = initialSession
-let phrase: KeyPhraseState = { kind: 'idle', generation: 0 }
-let controller: AbortController | null = null
-let capturing = false
+const translation = new TranslationState(emit)
+// The helper may still be restoring the clipboard after its generation is cancelled.
+let nativeCaptureInFlight = false
 let permissions: Permissions = { accessibility: false, postEvent: false }
 let shortcuts: ShortcutStatus = {
   quick: { accelerator: '', registered: false },
@@ -79,15 +70,6 @@ function emit(event: AppEvent) {
   if (contents && !contents.isDestroyed() && !contents.isCrashed())
     contents.send(channels.event, event)
 }
-function action(value: SessionAction) {
-  session = sessionReducer(session, value)
-  emit({ kind: 'session', action: value })
-}
-function keyPhrase(state: KeyPhraseState) {
-  if (state.generation !== generation) return
-  phrase = state
-  emit({ kind: 'keyPhrase', state })
-}
 function mark(name: string, current = trace) {
   if (current) current.times[name] ??= performance.now() - current.started
 }
@@ -95,6 +77,7 @@ function finish(result: string, current = trace) {
   if (!current || current.result) return
   mark('done', current)
   current.result = result
+  const session = translation.session
   if (current.generation === session.generation && 'raw' in session)
     current.outputChars = session.raw.length
   if (traceEnabled) {
@@ -104,21 +87,20 @@ function finish(result: string, current = trace) {
     }).catch(() => {})
   }
 }
-function abort() {
-  controller?.abort()
-  controller = null
-  action({ kind: 'abort', generation })
-  if (phrase.kind === 'loading') keyPhrase({ kind: 'idle', generation })
-  finish('aborted')
+function abort(generation?: number) {
+  if (translation.abort(generation)) finish('aborted')
 }
-function begin(capture: boolean, started = performance.now()) {
-  abort()
-  generation++
-  trace = { generation, started, at: new Date().toISOString(), times: {} }
-  controller = new AbortController()
-  keyPhrase({ kind: 'idle', generation })
-  if (capture) action({ kind: 'capture', generation })
-  return { id: generation, signal: controller.signal, current: trace }
+function begin(start: SessionStart, started = performance.now()) {
+  finish('aborted')
+  const request = translation.begin(start)
+  const current: Trace = {
+    generation: request.id,
+    started,
+    at: new Date().toISOString(),
+    times: {},
+  }
+  trace = current
+  return { ...request, current }
 }
 function bringForward(clear = false) {
   if (window.isDestroyed()) return
@@ -239,13 +221,13 @@ function ownSelection() {
 }
 async function quickTranslate() {
   const shortcutStarted = performance.now()
-  if (capturing) return
-  capturing = true
+  if (nativeCaptureInFlight || translation.session.kind === 'capturing') return
   provider.warm()
   const own = window.isFocused()
   const ownText = own ? ownSelection() : null
-  const context = begin(true, shortcutStarted)
+  const context = begin({ kind: 'capture' }, shortcutStarted)
   mark('captureStart')
+  nativeCaptureInFlight = !own
   const capture = ownText
     ? ownText.then((text) =>
         text.trim() ? { ok: true as const, text } : { ok: false as const, reason: 'no-text' },
@@ -256,48 +238,49 @@ async function quickTranslate() {
   window.showInactive()
   mark('windowShown')
   const result = await capture
-  capturing = false
+  if (!own) nativeCaptureInFlight = false
   mark('captureEnd', context.current)
   context.current.captureReason = result.ok ? 'ok' : result.reason
-  if (context.id !== generation || context.signal.aborted) return
+  if (!translation.isCurrent(context)) return
   if (result.ok) {
     void translate(result.text, context).catch(() => log('translation-failed'))
     bringForward()
   } else {
-    action({ kind: 'reset', generation })
+    translation.update(context, { kind: 'reset' })
     finish('capture-' + result.reason, context.current)
     bringForward(true)
     if (result.reason === 'no-permission') {
       await refreshPermissions()
-      emit({ kind: 'openSettings' })
+      if (translation.isCurrent(context)) emit({ kind: 'openSettings' })
     }
   }
 }
-async function translate(source: string, context = begin(false)) {
-  const { id, signal, current } = context
-  const input = Array.from(source).slice(0, 10000).join('')
-  const truncated = input.length !== source.length
-  if (!input.trim()) {
-    action({ kind: 'reset', generation: id })
+async function translate(source: string, capture?: TranslationRequest & { current: Trace }) {
+  const started = performance.now()
+  const chars = Array.from(source)
+  const input = chars.slice(0, 10000).join('')
+  const start: SessionStart = input.trim()
+    ? { kind: 'input', source: input, truncated: input.length !== source.length }
+    : { kind: 'reset' }
+  const context = capture ?? begin(start, started)
+  if (capture) translation.update(capture, start)
+  const { signal, current } = context
+  if (start.kind === 'reset') {
     finish('empty', current)
     return
   }
   const settings = store.get()
   provider.warm()
   const detection =
-    Array.from(input).length >= 5
-      ? await helper
-          .request('detectLanguage', Array.from(input).slice(0, 1200).join(''), 25)
-          .catch(() => null)
+    chars.length >= 5
+      ? await helper.request('detectLanguage', chars.slice(0, 1200).join(''), 25).catch(() => null)
       : null
-  if (id !== generation || signal.aborted) return
+  if (!translation.isCurrent(context)) return
   const direction = decideDirection(input, settings, detection)
   const prompt = buildPrompt(input, settings, direction)
   current.inputChars = input.length
   try {
-    let frameReady = false
-    const pendingMeta: Meta[] = []
-    const request = provider.translate({
+    await provider.translate({
       input,
       system: prompt.system,
       direction,
@@ -305,53 +288,38 @@ async function translate(source: string, context = begin(false)) {
       hooks: {
         meta: (meta) => {
           current.model = meta.model
-          if (frameReady) action({ kind: 'meta', generation: id, meta })
-          else pendingMeta.push(meta)
+          translation.update(context, { kind: 'meta', meta })
         },
-        text: (text) => action({ kind: 'text', generation: id, text }),
+        text: (text) => translation.update(context, { kind: 'text', text }),
         mark: (event, model) => {
           current.model = model
           mark(event, current)
         },
       },
     })
-    action({ kind: 'input', generation: id, source: input, truncated })
-    frameReady = true
-    for (const meta of pendingMeta) action({ kind: 'meta', generation: id, meta })
-    await request
-    if (id !== generation || signal.aborted) return
-    const parsed = 'raw' in session ? parseOutput(session.raw, true, hasBulletLines(input)) : null
+    if (!translation.isCurrent(context)) return
+    const parsed = translation.completeOutput()
     if (!parsed?.translation) throw new ProviderError('refused')
-    if ('meta' in session && session.meta)
-      action({
-        kind: 'meta',
-        generation: id,
-        meta: {
-          ...session.meta,
-          direction: parsed.direction ?? direction ?? guessDirection(input, settings, detection),
-        },
-      })
-    action({ kind: 'done', generation: id })
+    const lookup = inputKind(input) === 'word'
+    translation.update(context, {
+      kind: 'done',
+      lookup,
+      direction: parsed.direction ?? direction ?? guessDirection(input, settings, detection),
+    })
     finish('done', current)
-    if (inputKind(input) === 'word') {
-      keyPhrase({ kind: 'loading', generation: id })
+    if (lookup) {
       try {
-        keyPhrase({
-          kind: 'ready',
-          generation: id,
-          value: await provider.keyPhrase(input, settings, signal),
-        })
+        const value = await provider.keyPhrase(input, settings, signal)
+        translation.update(context, { kind: 'dictionary', result: { kind: 'ready', value } })
       } catch {
-        if (!signal.aborted)
-          keyPhrase({
-            kind: 'failed',
-            generation: id,
-            message: 'キーフレーズを取得できませんでした',
-          })
+        translation.update(context, {
+          kind: 'dictionary',
+          result: { kind: 'failed', message: 'キーフレーズを取得できませんでした' },
+        })
       }
     }
   } catch (error) {
-    if (id !== generation || signal.aborted) return
+    if (!translation.isCurrent(context)) return
     const code = error instanceof ProviderError ? error.code : 'network'
     const message =
       code === 'keys'
@@ -361,9 +329,8 @@ async function translate(source: string, context = begin(false)) {
           : code === 'truncated'
             ? '通信が途中で切れました。もう一度お試しください'
             : '接続できませんでした。少し待ってお試しください'
-    action({
+    translation.update(context, {
       kind: 'error',
-      generation: id,
       message,
       retryable: code !== 'refused',
       missingKeys: code === 'keys',
@@ -381,8 +348,7 @@ async function snapshot(): Promise<AppSnapshot> {
     loginItemPending: appliedLoginItem !== settings.launchAtLogin,
     shortcuts,
     permissions,
-    session,
-    keyPhrase: phrase,
+    translation: translation.display(),
   }
 }
 function handle<K extends keyof IPCContract>(
@@ -396,8 +362,7 @@ function handle<K extends keyof IPCContract>(
   })
 }
 async function copyTranslation() {
-  if (!('raw' in session)) return
-  const text = parseOutput(session.raw, true, hasBulletLines(session.source)).translation
+  const text = translation.completeOutput()?.translation
   if (text) {
     await clipboard.writeText(text)
     emit({ kind: 'copied' })
@@ -445,7 +410,8 @@ function setupIPC() {
     if (active) startShortcutRecording(id)
     else endShortcutRecording(id)
   })
-  handle(channels.abort, () => abort())
+  handle(channels.display, () => translation.display())
+  handle(channels.abort, (generation) => abort(z.number().int().nonnegative().parse(generation)))
   handle(channels.copy, () => copyTranslation())
   handle(channels.permissions, () =>
     shell.openExternal(

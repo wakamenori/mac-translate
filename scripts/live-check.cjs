@@ -1,7 +1,6 @@
 // Drives the built app's renderer against the real providers and reports timings.
 // Run with: env -u ELECTRON_RUN_AS_NODE node --env-file=.env node_modules/electron/cli.js scripts/live-check.cjs [rounds=2]
 // Needs GROQ_API_KEY (and optionally OPENAI_API_KEY). Uses a temporary profile.
-// It does not exercise the global shortcut or selection capture; scripts/measure/accept.sh does.
 const { app } = require('electron')
 const { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
@@ -41,7 +40,7 @@ const timeout = setTimeout(() => {
 app.once('browser-window-created', (_e, win) => {
   win.webContents.once('did-finish-load', async () => {
     const evaluate = (x) => win.webContents.executeJavaScript(x)
-    const get = () => evaluate('window.yakusu.invoke("app:get")')
+    const get = () => evaluate('window.yakusu.invoke("translation:display")')
     const rows = []
     try {
       while (!(await evaluate('!!document.querySelector("textarea")'))) await sleep(20)
@@ -65,12 +64,12 @@ app.once('browser-window-created', (_e, win) => {
           let state
           for (;;) {
             state = await get()
-            if (['done', 'error', 'aborted'].includes(state.session.kind)) break
+            if (['done', 'error', 'aborted', 'capture-aborted'].includes(state.kind)) break
             if (Date.now() - t1 > 20000) break
             await sleep(10)
           }
           if (name === 'word')
-            for (let i = 0; i < 500 && (await get()).keyPhrase.kind === 'loading'; i++)
+            for (let i = 0; i < 500 && (await get()).dictionary?.kind === 'loading'; i++)
               await sleep(20)
           state = await get()
           await sleep(350)
@@ -85,17 +84,17 @@ app.once('browser-window-created', (_e, win) => {
           rows.push({
             round,
             name,
-            kind: state.session.kind,
-            model: state.session.meta?.model,
-            fallback: state.session.meta?.fallback,
+            kind: state.kind,
+            model: state.meta?.model,
+            fallback: state.meta?.fallback,
             firstVisible: timing.firstVisible,
-            raw: state.session.raw,
-            error: state.session.message,
+            output: state.output,
+            error: state.message,
             dom,
-            keyPhrase: state.keyPhrase,
+            keyPhrase: state.dictionary,
           })
           console.log(
-            `${round}\t${name}\t${state.session.kind}\tfirstVisible=${timing.firstVisible?.toFixed(0)}\tmodel=${state.session.meta?.model}\tbullets=${dom.bullets.length}`,
+            `${round}\t${name}\t${state.kind}\tfirstVisible=${timing.firstVisible?.toFixed(0)}\tmodel=${state.meta?.model}\tbullets=${dom.bullets.length}`,
           )
           await sleep(2500)
         }
