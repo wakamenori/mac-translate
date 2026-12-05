@@ -8,11 +8,11 @@ import type { Provider } from './settings'
 const config = {
   groq: {
     origin: 'https://api.groq.com', path: '/openai/v1/chat/completions', model: 'openai/gpt-oss-120b',
-    maxOutputTokens: 65_536, extra: { reasoning_effort: 'low', include_reasoning: false }
+    extra: { reasoning_effort: 'low', include_reasoning: false }
   },
   openai: {
     origin: 'https://api.openai.com', path: '/v1/chat/completions', model: 'gpt-6-luna',
-    maxOutputTokens: 128_000, extra: { reasoning_effort: 'none' }
+    extra: { reasoning_effort: 'none' }
   }
 }
 const chunkSchema = z.object({ choices: z.array(z.object({ delta: z.object({ content: z.string().nullable().optional(), refusal: z.string().nullable().optional() }), finish_reason: z.string().nullable().optional() })).optional(), error: z.unknown().optional() })
@@ -101,7 +101,7 @@ export class ProviderService {
       method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(45000)]),
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
       body: JSON.stringify({ model: c.model, messages: [{ role: 'system', content: system }, { role: 'user', content: input }], stream,
-        max_completion_tokens: stream ? c.maxOutputTokens : 700, ...c.extra, ...(!stream ? { response_format: { type: 'json_object' } } : {}) })
+        max_completion_tokens: stream ? 65_536 : 700, ...c.extra, ...(!stream ? { response_format: { type: 'json_object' } } : {}) })
     })
     headers?.()
     if (!response.ok) { await response.body?.cancel(); throw new ProviderError('api', response.status) }

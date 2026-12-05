@@ -20,7 +20,7 @@ it('falls back once on Groq 429 with the correct OpenAI request', async () => {
   await service.translate({ input: 'test', system: 'system', direction: null, signal: new AbortController().signal, hooks })
   expect(request).toHaveBeenCalledTimes(2)
   expect(request.mock.calls[1][0]).toBe('https://api.openai.com/v1/chat/completions')
-  expect(JSON.parse(request.mock.calls[1][1].body)).toMatchObject({ model: 'gpt-6-luna', max_completion_tokens: 128_000 })
+  expect(JSON.parse(request.mock.calls[1][1].body)).toMatchObject({ model: 'gpt-6-luna', max_completion_tokens: 65_536 })
   expect(hooks.meta.mock.calls[1][0]).toMatchObject({ fallback: true, model: 'gpt-6-luna' })
 })
 it('does not mix fallback output after the first token or accept EOF as done', async () => {
