@@ -24,7 +24,7 @@ export type IPCContract = {
   'permissions:open': { request: void; response: void }
   'link:open': { request: string; response: void }
   'selection:reply': { request: { id: number; text: string }; response: void }
-  'shortcuts:recording': { request: boolean; response: void }
+  'shortcuts:recording': { request: { id: string; active: boolean }; response: void }
 }
 export const channels = {
   get: 'app:get',
@@ -45,6 +45,7 @@ export type AppEvent =
   | { kind: 'copied' }
   | { kind: 'focusInput'; clear: boolean }
   | { kind: 'openSettings' }
+  | { kind: 'shortcutRecordingEnded'; id: string }
   | { kind: 'selection'; id: number }
 export type Invoke = <K extends keyof IPCContract>(
   channel: K,

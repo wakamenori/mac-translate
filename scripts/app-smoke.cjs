@@ -3,9 +3,12 @@ const {
   clipboard,
   globalShortcut,
   Menu,
+  powerMonitor,
   safeStorage,
   session: electronSession,
 } = require('electron')
+const { randomUUID } = require('node:crypto')
+const { once } = require('node:events')
 let copiedText = ''
 clipboard.writeText = (text) => {
   copiedText = text
@@ -18,6 +21,8 @@ const assert = require('node:assert/strict')
 const root = resolve(__dirname, '..')
 const profile = mkdtempSync(join(tmpdir(), 'yakusu-smoke-'))
 const snapshotPath = join(profile, 'settings.snapshot.json')
+const quickShortcut = 'Command+Alt+Shift+F9'
+const openShortcut = 'Command+Alt+Shift+F10'
 app.setPath('userData', profile)
 app.setPath('sessionData', profile)
 const rename = fs.renameSync
@@ -39,24 +44,22 @@ app.setLoginItemSettings = ({ openAtLogin }) => {
   })
   throw new Error('fake-private-login-error')
 }
-writeFileSync(
-  join(profile, 'settings.json'),
-  JSON.stringify({ shortcuts: { open: 'Command+Alt+Shift+F10' } }),
-)
+writeFileSync(join(profile, 'settings.json'), JSON.stringify({ shortcuts: { open: openShortcut } }))
 app.getAppPath = () => root
 app.commandLine.appendSwitch('disable-background-networking')
 process.env.GROQ_API_KEY = 'smoke-fake-groq'
 process.env.OPENAI_API_KEY = 'smoke-fake-openai'
-process.env.YAKUSU_SHORTCUT = 'Command+Alt+Shift+F9'
+process.env.YAKUSU_SHORTCUT = quickShortcut
 process.env.YAKUSU_TRACE = '1'
 delete process.env.ELECTRON_RENDERER_URL
 // Keep the smoke independent of the desktop's shortcuts, login items and Keychain.
-const registeredShortcuts = new Set()
-globalShortcut.register = (accelerator) => {
+const registeredShortcuts = new Map()
+globalShortcut.register = (accelerator, handler) => {
   if (registeredShortcuts.has(accelerator)) return false
-  registeredShortcuts.add(accelerator)
+  registeredShortcuts.set(accelerator, handler)
   return true
 }
+globalShortcut.isRegistered = (accelerator) => registeredShortcuts.has(accelerator)
 globalShortcut.unregisterAll = () => registeredShortcuts.clear()
 const keyToStore = 'smoke-key-to-store'
 const fakeCiphertext = Buffer.from('fake-ciphertext')
@@ -134,6 +137,120 @@ const waitUntil = async (predicate) => {
   }
   throw new Error('smoke assertion timed out')
 }
+const click = (evaluate, selector) =>
+  evaluate(`document.querySelector(${JSON.stringify(selector)}).click(); true`)
+const openSettings = (evaluate) => click(evaluate, 'button[aria-label=設定]')
+const closeSettings = (evaluate) => click(evaluate, 'button[aria-label=設定を閉じる]')
+const saveSettings = (evaluate, settings) =>
+  evaluate(`window.yakusu.invoke('settings:save', ${JSON.stringify({ settings, keys: {} })})`)
+
+async function checkRestored(path, open = openShortcut) {
+  try {
+    await waitUntil(() => registeredShortcuts.has(quickShortcut) && registeredShortcuts.has(open))
+  } catch (error) {
+    throw new Error(`Shortcut recording did not restore registration after ${path}`, {
+      cause: error,
+    })
+  }
+}
+
+async function startRecording(evaluate) {
+  await openSettings(evaluate)
+  await waitUntil(() => evaluate('!!document.querySelector(".shortcut-btn")'))
+  await click(evaluate, '.shortcut-btn')
+  await waitUntil(() => registeredShortcuts.size === 0)
+}
+
+async function checkRecording(win, evaluate) {
+  const press = (key, options = {}) =>
+    evaluate(
+      `document.querySelector('.shortcut-btn.recording').dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({ key, bubbles: true, ...options })}))`,
+    )
+  await checkRestored('startup')
+  await startRecording(evaluate)
+  await closeSettings(evaluate)
+  await checkRestored('closing Settings with its close button')
+
+  await startRecording(evaluate)
+  await click(evaluate, '.settings-backdrop')
+  await checkRestored('dismissing Settings with the backdrop')
+
+  await startRecording(evaluate)
+  powerMonitor.emit('resume')
+  assert.equal(registeredShortcuts.size, 0)
+  const updatedOpen = 'Command+Alt+Shift+F11'
+  await saveSettings(evaluate, { shortcuts: { open: updatedOpen } })
+  assert.equal(registeredShortcuts.size, 0)
+  await press('Escape')
+  await checkRestored('pressing Escape after saving shortcut settings', updatedOpen)
+  assert.ok(await evaluate('!!document.querySelector(".settings-panel")'))
+  assert.equal(registeredShortcuts.has(openShortcut), false)
+  await saveSettings(evaluate, { shortcuts: { open: openShortcut } })
+  await checkRestored('restoring the original shortcut settings')
+
+  await startRecording(evaluate)
+  await press('k', { code: 'KeyK', metaKey: true, shiftKey: true })
+  await checkRestored('recording a key combination')
+  assert.equal(
+    await evaluate('document.querySelector(".shortcut-btn").textContent'),
+    'Command+Shift+K',
+  )
+
+  const closeFromMenu = () =>
+    Menu.getApplicationMenu()
+      .items.find((item) => item.label === 'ウィンドウ')
+      .submenu.items.find((item) => item.label === '閉じる')
+      .click()
+  for (const [path, dismiss, show] of [
+    ['hiding the window', () => win.hide(), () => win.show()],
+    ['closing the window', () => win.close(), () => win.show()],
+    ['choosing Close from the window menu', closeFromMenu, () => win.show()],
+    ['minimizing the window', () => win.minimize(), () => win.restore()],
+    ['hiding the application', () => app.hide(), () => app.show()],
+  ]) {
+    await startRecording(evaluate)
+    dismiss()
+    await checkRestored(path)
+    show()
+    await waitUntil(() => win.isVisible() && !win.isMinimized())
+    await waitUntil(() => evaluate('!document.querySelector(".shortcut-btn.recording")'))
+  }
+  await closeSettings(evaluate)
+
+  const recording = (id, active) =>
+    evaluate(`window.yakusu.invoke('shortcuts:recording', ${JSON.stringify({ id, active })})`)
+  const previous = randomUUID()
+  const current = randomUUID()
+  await recording(previous, true)
+  await recording(current, true)
+  await recording(previous, false)
+  assert.equal(registeredShortcuts.size, 0)
+  await recording(current, false)
+  const openHandler = registeredShortcuts.get(openShortcut)
+  await recording(current, false)
+  await checkRestored('completing the current recording after a stale completion')
+  assert.equal(registeredShortcuts.get(openShortcut), openHandler)
+}
+
+async function checkRendererExit(win, evaluate) {
+  await startRecording(evaluate)
+  let loaded = once(win.webContents, 'did-finish-load')
+  win.reload()
+  await loaded
+  await checkRestored('reloading the renderer')
+  await startRecording(evaluate)
+  const crashed = once(win.webContents, 'render-process-gone')
+  win.webContents.forcefullyCrashRenderer()
+  await crashed
+  await checkRestored('renderer exit')
+  loaded = once(win.webContents, 'did-finish-load')
+  win.reload()
+  await loaded
+  await startRecording(evaluate)
+  win.destroy()
+  await checkRestored('webContents destruction')
+}
+
 const timeout = setTimeout(() => {
   console.error('GUI smoke timed out')
   app.exit(1)
@@ -148,6 +265,7 @@ app.once('browser-window-created', (_event, win) => {
       assert.equal(await evaluate('document.title'), 'Yakusu')
       assert.equal(win.isFullScreenable(), false)
       assert.deepEqual(win.getMinimumSize(), [640, 580])
+      await checkRecording(win, evaluate)
       await evaluate('document.querySelector("button[aria-label=設定]").click(); true')
       await waitUntil(() => evaluate('!!document.querySelector(".settings-panel")'))
       await evaluate('document.querySelector("button[aria-label=設定を閉じる]").click(); true')
@@ -220,9 +338,11 @@ app.once('browser-window-created', (_event, win) => {
         ),
       )
       await evaluate('document.querySelector("button[aria-label=設定を閉じる]").click(); true')
-      await evaluate(
-        `window.yakusu.invoke("settings:save",${JSON.stringify({ settings: { shortcuts: { open: process.env.YAKUSU_SHORTCUT } }, keys: {} })})`,
-      )
+      await saveSettings(evaluate, { shortcuts: { open: quickShortcut } })
+      const quickHandler = registeredShortcuts.get(quickShortcut)
+      powerMonitor.emit('resume')
+      assert.notEqual(registeredShortcuts.get(quickShortcut), quickHandler)
+      assert.equal((await get()).shortcuts.quick.registered, true)
       assert.equal((await get()).shortcuts.open.registered, false)
       const appLog = join(profile, 'app.log')
       await waitUntil(
@@ -230,6 +350,13 @@ app.once('browser-window-created', (_event, win) => {
           existsSync(appLog) &&
           readFileSync(appLog, 'utf8').includes('open-shortcut-registration-failed'),
       )
+      await openSettings(evaluate)
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelectorAll(".shortcut-setting")[1]?.querySelector(".warning")?.textContent.includes("登録できません")',
+        ),
+      )
+      await closeSettings(evaluate)
       win.close()
       assert.equal(win.isDestroyed(), false)
       assert.equal(win.isVisible(), false)
@@ -239,9 +366,16 @@ app.once('browser-window-created', (_event, win) => {
       const trace = readFileSync(join(profile, 'trace.jsonl'), 'utf8')
       assert.ok(!trace.includes('new sentence.'))
       assert.ok(!trace.includes('確認しました'))
+
+      await saveSettings(evaluate, { shortcuts: { open: openShortcut } })
+      await checkRestored('clearing the duplicate shortcut')
+      registeredShortcuts.get(openShortcut)()
+      await waitUntil(() => win.isVisible())
+      await checkRendererExit(win, evaluate)
+
       assert.deepEqual(unexpectedRequests, [])
       console.log(
-        'GUI smoke passed: renderer, IPC, fallback, key phrase, links, EOF error, abort, generation, draft/caret, atomic settings save, login-item failure, light theme, hide, trace privacy',
+        'GUI smoke passed: shortcut recording, restoration and conflict warning, renderer, IPC, fallback, key phrase, links, EOF error, abort, generation, draft/caret, atomic settings save, login-item failure, light theme, hide, trace privacy',
       )
       console.log(`Mock provider POST requests: ${calls.length}. Real provider requests: 0.`)
       clearTimeout(timeout)

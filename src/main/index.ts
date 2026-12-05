@@ -52,6 +52,7 @@ let shortcuts: ShortcutStatus = {
   quick: { accelerator: '', registered: false },
   open: { accelerator: '', registered: false },
 }
+let shortcutRecording: { id: string; visibilityCheck: ReturnType<typeof setInterval> } | null = null
 type Trace = {
   generation: number
   started: number
@@ -74,7 +75,9 @@ const log = (event: string) => {
   void writeDiagnostic(event).catch(() => {})
 }
 function emit(event: AppEvent) {
-  if (window && !window.isDestroyed()) window.webContents.send(channels.event, event)
+  const contents = window && !window.isDestroyed() ? window.webContents : undefined
+  if (contents && !contents.isDestroyed() && !contents.isCrashed())
+    contents.send(channels.event, event)
 }
 function action(value: SessionAction) {
   session = sessionReducer(session, value)
@@ -118,6 +121,7 @@ function begin(capture: boolean, started = performance.now()) {
   return { id: generation, signal: controller.signal, current: trace }
 }
 function bringForward(clear = false) {
+  if (window.isDestroyed()) return
   ensureOnScreen()
   if (window.isMinimized()) window.restore()
   window.show()
@@ -127,6 +131,7 @@ function bringForward(clear = false) {
   emit({ kind: 'focusInput', clear })
 }
 function ensureOnScreen() {
+  if (window.isDestroyed()) return
   const bounds = window.getBounds()
   if (
     screen.getAllDisplays().some((display) => {
@@ -153,10 +158,14 @@ async function refreshPermissions() {
     .request('permissions')
     .catch(() => ({ accessibility: false, postEvent: false }))
 }
-function registerShortcuts() {
-  globalShortcut.unregisterAll()
+function refreshShortcuts(rebind = false) {
+  if (shortcutRecording !== null || quitting) return
   const settings = store.get()
   const quick = process.env.YAKUSU_SHORTCUT || settings.shortcuts.quick
+  const open = settings.shortcuts.open
+  const keepRegistrations =
+    !rebind && shortcuts.quick.accelerator === quick && shortcuts.open.accelerator === open
+  if (!keepRegistrations) globalShortcut.unregisterAll()
   const register = (accelerator: string, callback: () => void) => {
     try {
       return globalShortcut.register(accelerator, callback)
@@ -164,23 +173,52 @@ function registerShortcuts() {
       return false
     }
   }
+  const refresh = (key: keyof ShortcutStatus, accelerator: string, callback: () => void) => {
+    const previous = shortcuts[key]
+    const registered =
+      keepRegistrations && previous.registered && globalShortcut.isRegistered(accelerator)
+    return { accelerator, registered: registered || register(accelerator, callback) }
+  }
   shortcuts = {
-    quick: {
-      accelerator: quick,
-      registered: register(quick, () => {
-        void quickTranslate().catch(() => log('quick-translation-failed'))
-      }),
-    },
-    open: {
-      accelerator: settings.shortcuts.open,
-      registered: register(settings.shortcuts.open, () =>
-        window.isFocused() ? window.hide() : bringForward(),
-      ),
-    },
+    quick: refresh('quick', quick, () => {
+      if (!window.isDestroyed()) void quickTranslate().catch(() => log('quick-translation-failed'))
+    }),
+    open: refresh('open', open, () => {
+      if (window.isDestroyed()) return
+      if (window.isFocused()) hideWindow()
+      else bringForward()
+    }),
   }
   if (!shortcuts.quick.registered) log('quick-shortcut-registration-failed')
   if (!shortcuts.open.registered) log('open-shortcut-registration-failed')
   emit({ kind: 'settings' })
+}
+function startShortcutRecording(id: string) {
+  if (quitting || !window.isVisible() || window.isMinimized())
+    throw new Error('shortcut-recording-unavailable')
+  if (shortcutRecording) {
+    shortcutRecording.id = id
+    return
+  }
+  globalShortcut.unregisterAll()
+  // Electron can omit the hide event when a macOS window is in the background.
+  const visibilityCheck = setInterval(() => {
+    if (window.isDestroyed() || !window.isVisible() || window.isMinimized()) endShortcutRecording()
+  }, 100)
+  shortcutRecording = { id, visibilityCheck }
+}
+function endShortcutRecording(id = shortcutRecording?.id) {
+  const recording = shortcutRecording
+  if (!recording || recording.id !== id) return
+  clearInterval(recording.visibilityCheck)
+  shortcutRecording = null
+  refreshShortcuts()
+  emit({ kind: 'shortcutRecordingEnded', id: recording.id })
+}
+function hideWindow() {
+  if (window.isDestroyed()) return
+  endShortcutRecording()
+  window.hide()
 }
 let selectionId = 0
 const selectionWaiters = new Map<number, (text: string) => void>()
@@ -395,17 +433,17 @@ function setupIPC() {
     }
     syncLoginItem()
     nativeTheme.themeSource = store.get().appearance
-    registerShortcuts()
+    refreshShortcuts()
     return snapshot()
   })
   handle(channels.start, (input) => {
     const text = z.string().max(1000000).parse(input)
     void translate(text).catch(() => log('translation-failed'))
   })
-  // While the settings panel records a key combination, the global shortcuts must not swallow it.
   handle(channels.recording, (input) => {
-    if (z.boolean().parse(input)) globalShortcut.unregisterAll()
-    else registerShortcuts()
+    const { id, active } = z.object({ id: z.uuid(), active: z.boolean() }).parse(input)
+    if (active) startShortcutRecording(id)
+    else endShortcutRecording(id)
   })
   handle(channels.abort, () => abort())
   handle(channels.copy, () => copyTranslation())
@@ -464,7 +502,7 @@ async function createWindow() {
   window.on('close', (event) => {
     if (!quitting) {
       event.preventDefault()
-      window.hide()
+      hideWindow()
     }
   })
   window.on('focus', () => {
@@ -474,7 +512,16 @@ async function createWindow() {
       .then(() => emit({ kind: 'settings' }))
       .catch(() => log('permission-refresh-failed'))
   })
-  window.on('hide', saveWindowBounds)
+  window.on('hide', () => {
+    endShortcutRecording()
+    saveWindowBounds()
+  })
+  window.on('minimize', () => endShortcutRecording())
+  window.webContents.on('destroyed', () => endShortcutRecording())
+  window.webContents.on('render-process-gone', () => endShortcutRecording())
+  window.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) endShortcutRecording()
+  })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   setupIPC()
@@ -538,7 +585,7 @@ async function main() {
     (url) => electronSession.defaultSession.preconnect({ url, numSockets: 1 }),
   )
   await createWindow()
-  registerShortcuts()
+  refreshShortcuts()
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       {
@@ -589,7 +636,7 @@ async function main() {
         submenu: [
           { label: 'しまう', role: 'minimize' },
           { label: '拡大する', role: 'zoom' },
-          { label: '閉じる', accelerator: 'Command+W', click: () => window.hide() },
+          { label: '閉じる', accelerator: 'Command+W', click: hideWindow },
         ],
       },
     ]),
@@ -598,7 +645,7 @@ async function main() {
     void helper.request('detectLanguage', 'Warm up language recognition.').catch(() => {})
   }, 2000).unref()
   powerMonitor.on('resume', () => {
-    registerShortcuts()
+    refreshShortcuts(true)
     ensureOnScreen()
   })
   powerMonitor.on('shutdown', () => {
@@ -611,6 +658,7 @@ async function main() {
 }
 app.on('before-quit', () => {
   quitting = true
+  endShortcutRecording()
   abort()
   globalShortcut.unregisterAll()
   if (window && !window.isDestroyed()) saveWindowBounds()

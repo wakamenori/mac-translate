@@ -235,6 +235,8 @@ export function App() {
         case 'openSettings':
           setSettingsOpen(true)
           break
+        case 'shortcutRecordingEnded':
+          break
         case 'focusInput':
           if (event.clear) {
             setInput('')
@@ -645,23 +647,51 @@ function SettingsPanel({
   const draft = applySettingsPatch(snapshot.settings, changes)
   const [groq, setGroq] = useState(''),
     [openai, setOpenai] = useState('')
-  const [recording, setRecording] = useState<'quick' | 'open' | null>(null)
+  const [recording, setRecording] = useState<keyof Settings['shortcuts'] | null>(null)
+  const recordingId = useRef<string | null>(null)
   const [message, setMessage] = useState(''),
     [saving, setSaving] = useState(false)
   const change = <K extends Exclude<keyof Settings, 'shortcuts'>>(key: K, value: Settings[K]) =>
     setChanges((current) => ({ ...current, [key]: value }))
-  useEffect(() => {
-    void window.yakusu
-      .invoke(channels.recording, recording !== null)
-      .catch(() => setMessage('ショートカットの記録状態を変更できませんでした'))
-  }, [recording])
-  const record = (event: KeyboardEvent, key: 'quick' | 'open') => {
+  const endRecording = () => {
+    const id = recordingId.current
+    if (id === null) return
+    recordingId.current = null
+    void window.yakusu.invoke(channels.recording, { id, active: false }).catch(() => {})
+  }
+  useLayoutEffect(() => {
+    const unsubscribe = window.yakusu.subscribe((event) => {
+      if (event.kind !== 'shortcutRecordingEnded' || event.id !== recordingId.current) return
+      recordingId.current = null
+      setRecording(null)
+    })
+    return () => {
+      unsubscribe()
+      endRecording()
+    }
+  }, [])
+  const startRecording = (key: keyof Settings['shortcuts']) => {
+    const id = crypto.randomUUID()
+    recordingId.current = id
+    setRecording(key)
+    void window.yakusu.invoke(channels.recording, { id, active: true }).catch(() => {
+      if (recordingId.current !== id) return
+      recordingId.current = null
+      setRecording(null)
+      setMessage('ショートカットの記録を開始できませんでした')
+    })
+  }
+  const finishRecording = () => {
+    endRecording()
+    setRecording(null)
+  }
+  const record = (event: KeyboardEvent, key: keyof Settings['shortcuts']) => {
     if (recording !== key) return
     event.preventDefault()
     event.stopPropagation()
     if (['Meta', 'Control', 'Shift', 'Alt'].includes(event.key)) return
     if (event.key === 'Escape') {
-      setRecording(null)
+      finishRecording()
       return
     }
     const modifiers = [
@@ -687,7 +717,7 @@ function SettingsPanel({
       ...current,
       shortcuts: { ...current.shortcuts, [key]: [...modifiers, keyName].join('+') },
     }))
-    setRecording(null)
+    finishRecording()
   }
   const save = async () => {
     setSaving(true)
@@ -750,7 +780,10 @@ function SettingsPanel({
                 {index === 0 ? 'クイック翻訳' : 'アプリを開く'}
                 <button
                   className={`shortcut-btn ${recording === key ? 'recording' : ''}`}
-                  onClick={() => setRecording(key)}
+                  onClick={(event) => {
+                    event.currentTarget.focus()
+                    startRecording(key)
+                  }}
                   onKeyDown={(event) => record(event, key)}
                 >
                   {recording === key ? 'キーを押してください' : draft.shortcuts[key]}
