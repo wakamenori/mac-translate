@@ -106,9 +106,16 @@ npm run helper
 node scripts/helper-smoke.mjs
 node node_modules/electron/install.js
 npm run smoke
+env -u ELECTRON_RUN_AS_NODE npx electron scripts/translation-smoke.cjs
 node scripts/import-smoke.mjs
 ```
 
-GUIスモークとキー取り込みの確認は`npm run build`の後に実行します。どちらも一時プロファイルを使い、キーチェーン、クリップボード、グローバルショートカット、ログイン項目への操作を模擬します。GUIスモークでは模擬APIで翻訳を確認し、設定保存とログイン項目の反映失敗も検証します。キー取り込みのスモークでは、旧形式からの移行、アプリ起動中の取り込み拒否、再起動後のキー復号を確認します。
+GUI、翻訳、キー取り込みのスモークは`npm run build`の後に実行します。それぞれ一時プロファイルを使います。`npm run smoke`では模擬APIで翻訳の基本操作を確認し、設定保存とログイン項目の反映失敗も検証します。翻訳スモークでは、中断後に遅れて届く応答や、連続した入力に対する画面の表示を確認します。キー取り込みのスモークでは、旧形式からの移行、アプリ起動中の取り込み拒否、再起動後のキー復号を確認します。
 
-実際のAPIで翻訳を確認するには、`.env` にAPIキーを設定して `npm run live-check` を実行します。
+## 実APIでの確認
+
+モデル、リクエスト形式、応答パーサーを変更したときや、プロバイダの不調を調べるときは、`npm run build` を実行し、`.env` にAPIキーを設定して `npm run live-check` を手動で実行します。固定の5例文を2周試します。1周だけ実行するには `npm run live-check -- 1` を使います。
+
+全ケースが成功すると終了コードは `0` です。翻訳エラー、中断、タイムアウト、空の訳文が1件でもあれば、周回番号、ケース名、理由を表示して非ゼロで終了します。単語のケースではキーフレーズの取得も確認します。所要時間は診断用です。ケース別の結果、トレース、初回のスクリーンショットは実行ごとに `.measure/live/run-*/` に保存します。
+
+模擬APIで終了コードを確認するには、ビルド後に `node --test scripts/live-check-smoke.cjs` を実行します。

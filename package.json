@@ -15,7 +15,7 @@
     "dist": "npm run dist:unsigned && scripts/sign.sh",
     "dist:unsigned": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --dir",
     "verify:bundle": "node scripts/verify-bundle.cjs",
-    "live-check": "env -u ELECTRON_RUN_AS_NODE node --env-file=.env node_modules/electron/cli.js scripts/live-check.cjs",
+    "live-check": "env -u ELECTRON_RUN_AS_NODE node --env-file=.env scripts/live-check.cjs",
     "format": "oxfmt --write . && xcrun swift-format format -i -r native",
     "format:check": "oxfmt --check . && xcrun swift-format lint --strict -r native",
     "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives src tests electron.vite.config.ts vitest.config.ts",
