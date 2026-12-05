@@ -1,0 +1,94 @@
+import { hasBulletLines, parseOutput } from '../shared/parser'
+import {
+  canAbort,
+  initialDisplay,
+  initialSession,
+  sessionReducer,
+  type SessionAction,
+  type SessionStart,
+  type SessionUpdate,
+  type TranslationDisplay,
+} from '../shared/session'
+import type { AppEvent } from '../shared/ipc'
+
+export type TranslationRequest = { id: number; signal: AbortSignal }
+
+export class TranslationState {
+  private state = initialSession
+  private revision = 0
+  private controller = new AbortController()
+  private sourceHasBullets = false
+  private firstOutput = false
+  private pending = false
+  private cachedDisplay = initialDisplay
+
+  constructor(private emit: (event: AppEvent) => void) {}
+
+  get session() {
+    return this.state
+  }
+
+  begin(start: SessionStart): TranslationRequest {
+    this.controller.abort()
+    this.controller = new AbortController()
+    this.firstOutput = false
+    const id = this.state.generation + 1
+    this.apply({ ...start, generation: id })
+    return { id, signal: this.controller.signal }
+  }
+
+  isCurrent({ id, signal }: TranslationRequest) {
+    return id === this.state.generation && !signal.aborted
+  }
+
+  update(request: TranslationRequest, update: SessionUpdate) {
+    if (this.isCurrent(request)) this.apply({ ...update, generation: request.id })
+  }
+
+  abort(generation = this.state.generation) {
+    if (generation !== this.state.generation || !canAbort(this.state)) return false
+    this.controller.abort()
+    this.apply({ kind: 'abort', generation })
+    return true
+  }
+
+  completeOutput() {
+    return 'raw' in this.state ? parseOutput(this.state.raw, true, this.sourceHasBullets) : null
+  }
+
+  display(): TranslationDisplay {
+    this.pending = false
+    if (this.cachedDisplay.revision === this.revision) return this.cachedDisplay
+    const state = this.state
+    if ('raw' in state) {
+      const { raw, ...view } = state
+      const output = parseOutput(
+        raw,
+        state.kind !== 'requesting' && state.kind !== 'streaming',
+        this.sourceHasBullets,
+      )
+      this.cachedDisplay = { ...view, output, revision: this.revision }
+    } else {
+      this.cachedDisplay = { ...state, revision: this.revision }
+    }
+    return this.cachedDisplay
+  }
+
+  private apply(action: SessionAction) {
+    const next = sessionReducer(this.state, action)
+    if (next === this.state) return
+    this.state = next
+    this.revision++
+    if (action.kind === 'input') this.sourceHasBullets = hasBulletLines(action.source)
+
+    if (action.kind !== 'text' || !this.firstOutput) {
+      const display = this.display()
+      this.firstOutput ||= 'output' in display && Boolean(display.output.translation)
+      this.emit({ kind: 'translation', display })
+    } else if (!this.pending) {
+      // One notification covers all subsequent tokens until the renderer reads the display.
+      this.pending = true
+      this.emit({ kind: 'translationPending', revision: this.revision })
+    }
+  }
+}

@@ -1,14 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { atom, useAtom } from 'jotai'
-import { channels, type AppSnapshot, type Bridge, type AppEvent } from '../../shared/ipc'
-import { hasBulletLines, parseOutput } from '../../shared/parser'
 import {
-  initialSession,
-  sessionReducer,
-  type SessionAction,
-  type TranslationSession,
-  type KeyPhraseState,
-} from '../../shared/session'
+  channels,
+  type AppSettings,
+  type AppSnapshot,
+  type Bridge,
+  type AppEvent,
+} from '../../shared/ipc'
+import { canAbort, initialDisplay, type TranslationDisplay } from '../../shared/session'
+import type { ParsedOutput } from '../../shared/parser'
 import {
   applySettingsPatch,
   defaultSettings,
@@ -22,8 +22,7 @@ declare global {
     yakusu: Bridge
   }
 }
-const sessionAtom = atom<TranslationSession>(initialSession)
-const phraseAtom = atom<KeyPhraseState>({ kind: 'idle', generation: 0 })
+const emptyOutput: ParsedOutput = { direction: null, translation: '', explanation: [] }
 const settingsAtom = atom<Settings>(defaultSettings)
 const inputAtom = atom('')
 const displayLanguage = new Intl.DisplayNames(['ja'], { type: 'language' })
@@ -148,81 +147,76 @@ function FadeText({ text }: { text: string }) {
 }
 
 export function App() {
-  const [session, setSession] = useAtom(sessionAtom)
-  const [phrase, setPhrase] = useAtom(phraseAtom)
+  const [session, setSession] = useState(initialDisplay)
   const [settings, setSettings] = useAtom(settingsAtom)
   const [input, setInput] = useAtom(inputAtom)
-  const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null)
+  const [snapshot, setSnapshot] = useState<AppSettings | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [visible, setVisible] = useState(!document.hidden)
   const [connectionError, setConnectionError] = useState('')
   const textarea = useRef<HTMLTextAreaElement>(null)
-  const model = useRef<TranslationSession>(initialSession)
+  const latest = useRef(initialDisplay)
+  const published = useRef(initialDisplay)
+  const lastEscape = useRef<{ generation: number; time: number } | null>(null)
+  const pendingRevision = useRef(0)
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const parsed = parseOutput(
-    'raw' in session ? session.raw : '',
-    ['done', 'error', 'aborted'].includes(session.kind),
-    'source' in session && hasBulletLines(session.source),
-  )
+  const parsed = 'output' in session ? session.output : emptyOutput
+  const phrase = session.kind === 'done' ? session.dictionary : null
   const direction = parsed.direction ?? ('meta' in session ? session.meta?.direction : null)
-  const busy = ['capturing', 'requesting', 'streaming'].includes(session.kind)
-  const publish = () => setSession(model.current)
-  const refresh = async (initial = false) => {
-    const next = await window.yakusu.invoke(channels.get, undefined)
-    setSnapshot(next)
-    setSettings(next.settings)
-    if (initial) {
-      const current = model.current
-      if (
-        next.session.generation > current.generation ||
-        (next.session.generation === current.generation &&
-          (!('raw' in current) ||
-            ('raw' in next.session && next.session.raw.length >= current.raw.length)))
-      ) {
-        model.current = next.session
-        publish()
-        setPhrase(next.keyPhrase)
-        if ('source' in next.session && next.session.source) setInput(next.session.source)
-      }
+  const busy =
+    session.kind === 'capturing' || session.kind === 'requesting' || session.kind === 'streaming'
+  const cancellable = canAbort(session)
+  const clearFlush = () => {
+    if (flushTimer.current) clearTimeout(flushTimer.current)
+    flushTimer.current = null
+  }
+  const publish = () => {
+    const next = latest.current
+    const previous = published.current
+    if (document.hidden || next === previous) return
+    published.current = next
+    setSession(next)
+    if ('source' in next && (next.generation !== previous.generation || !('source' in previous)))
+      setInput(next.source)
+    if (next.generation !== previous.generation) {
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+      copyTimer.current = null
+      setCopied(false)
     }
   }
+  const accept = (next: TranslationDisplay) => {
+    if (next.revision <= latest.current.revision) return
+    latest.current = next
+    if (pendingRevision.current <= next.revision) clearFlush()
+    publish()
+  }
+  const applySnapshot = ({ translation, ...settingsSnapshot }: AppSnapshot) => {
+    setSnapshot(settingsSnapshot)
+    setSettings(settingsSnapshot.settings)
+    accept(translation)
+  }
   useEffect(() => {
-    const flush = () => {
-      if (flushTimer.current) clearTimeout(flushTimer.current)
-      flushTimer.current = null
-      if (!document.hidden) publish()
-    }
-    const onAction = (action: SessionAction) => {
-      const before = model.current
-      model.current = sessionReducer(before, action)
-      // The reply opens with a header line the user never sees, so "first" means the first visible translation text.
-      const first =
-        action.kind === 'text' &&
-        !parseOutput(
-          'raw' in before ? before.raw : '',
-          false,
-          'source' in before && hasBulletLines(before.source),
-        ).translation
-      if (action.kind !== 'text' || first) flush()
-      else if (!document.hidden && !flushTimer.current) flushTimer.current = setTimeout(flush, 100)
-      if (action.kind === 'input') {
-        setInput(action.source)
-        setCopied(false)
-      } else if (action.kind === 'capture') {
-        setCopied(false)
-      }
+    const refresh = async () => applySnapshot(await window.yakusu.invoke(channels.get, undefined))
+    const fetchDisplay = () => {
+      clearFlush()
+      if (!document.hidden)
+        void window.yakusu
+          .invoke(channels.display, undefined)
+          .then(accept)
+          .catch(() => console.warn('translation-display-failed'))
     }
     const unsubscribe = window.yakusu.subscribe((event: AppEvent) => {
       switch (event.kind) {
-        case 'session':
-          onAction(event.action)
+        case 'translation':
+          accept(event.display)
           break
-        case 'keyPhrase':
-          setPhrase((current) =>
-            event.state.generation >= current.generation ? event.state : current,
-          )
+        case 'translationPending':
+          pendingRevision.current = Math.max(pendingRevision.current, event.revision)
+          if (!document.hidden && event.revision > latest.current.revision && !flushTimer.current) {
+            flushTimer.current = setTimeout(fetchDisplay, 100)
+          }
           break
         case 'settings':
           void refresh().catch(() => console.warn('settings-refresh-failed'))
@@ -251,18 +245,19 @@ export function App() {
           break
       }
     })
-    void refresh(true).catch(() =>
+    void refresh().catch(() =>
       setConnectionError('アプリに接続できませんでした。開き直してください'),
     )
     const visibility = () => {
       setVisible(!document.hidden)
       if (document.hidden) {
-        if (flushTimer.current) clearTimeout(flushTimer.current)
-        flushTimer.current = null
+        clearFlush()
+        lastEscape.current = null
         if (copyTimer.current) clearTimeout(copyTimer.current)
         copyTimer.current = null
         setCopied(false)
       } else {
+        fetchDisplay()
         publish()
         textarea.current?.focus({ preventScroll: true })
       }
@@ -271,7 +266,7 @@ export function App() {
     return () => {
       unsubscribe()
       document.removeEventListener('visibilitychange', visibility)
-      if (flushTimer.current) clearTimeout(flushTimer.current)
+      clearFlush()
       if (copyTimer.current) clearTimeout(copyTimer.current)
     }
   }, [])
@@ -287,6 +282,9 @@ export function App() {
   useEffect(() => {
     if (session.kind === 'error' && session.missingKeys) setSettingsOpen(true)
   }, [session.kind])
+  useEffect(() => {
+    lastEscape.current = null
+  }, [settingsOpen])
   const copy = () => {
     if (!parsed.translation) return
     void window.yakusu
@@ -298,22 +296,34 @@ export function App() {
       })
       .catch(() => setConnectionError('コピーできませんでした'))
   }
-  const abortTranslation = () => {
+  const abortTranslation = (generation: number) => {
     void window.yakusu
-      .invoke(channels.abort, undefined)
+      .invoke(channels.abort, generation)
       .catch(() => setConnectionError('翻訳を中断できませんでした'))
   }
   useEffect(() => {
-    let lastEscape = -Infinity
     const keydown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return
       if (event.key === 'Escape') {
+        if (event.repeat) return
         if (settingsOpen) {
+          lastEscape.current = null
           setSettingsOpen(false)
           return
         }
-        if (performance.now() - lastEscape < 500 && busy) abortTranslation()
-        lastEscape = performance.now()
+        const state = latest.current
+        if (!canAbort(state)) {
+          lastEscape.current = null
+          return
+        }
+        const time = performance.now()
+        const previous = lastEscape.current
+        if (previous?.generation === state.generation && time - previous.time < 500) {
+          lastEscape.current = null
+          abortTranslation(state.generation)
+        } else {
+          lastEscape.current = { generation: state.generation, time }
+        }
       }
       if (
         event.metaKey &&
@@ -327,7 +337,7 @@ export function App() {
     }
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
-  }, [busy, parsed.translation, settingsOpen])
+  }, [parsed.translation, settingsOpen])
   const submit = (text: string) => {
     void window.yakusu
       .invoke(channels.start, text)
@@ -507,7 +517,7 @@ export function App() {
               </section>
             )}
 
-            {phrase.generation === session.generation && phrase.kind !== 'idle' && (
+            {phrase && phrase.kind !== 'idle' && (
               <section className="dict-section" aria-label="キーフレーズ">
                 {phrase.kind === 'loading' ? (
                   <p className="muted small">キーフレーズを調べています…</p>
@@ -586,7 +596,7 @@ export function App() {
             <span className="footer-status working">
               {session.kind === 'streaming' ? 'ほんやく中' : '考えています'}
             </span>
-          ) : session.kind === 'aborted' ? (
+          ) : session.kind === 'aborted' || session.kind === 'capture-aborted' ? (
             <span className="footer-status">中断しました</span>
           ) : session.kind === 'done' && parsed.translation ? (
             <button className="footer-copy-btn" onClick={copy}>
@@ -600,8 +610,8 @@ export function App() {
           )}
         </div>
         <div className="footer-right">
-          {busy ? (
-            <button className="abort-btn" onClick={abortTranslation}>
+          {cancellable ? (
+            <button className="abort-btn" onClick={() => abortTranslation(session.generation)}>
               <span>中断する</span>
               <kbd className="kbd">Esc ×2</kbd>
             </button>
@@ -624,10 +634,7 @@ export function App() {
             setSettingsOpen(false)
             textarea.current?.focus({ preventScroll: true })
           }}
-          onSave={(next) => {
-            setSnapshot(next)
-            setSettings(next.settings)
-          }}
+          onSave={applySnapshot}
         />
       )}
     </div>
@@ -639,7 +646,7 @@ function SettingsPanel({
   onClose,
   onSave,
 }: {
-  snapshot: AppSnapshot
+  snapshot: AppSettings
   onClose: () => void
   onSave: (value: AppSnapshot) => void
 }) {

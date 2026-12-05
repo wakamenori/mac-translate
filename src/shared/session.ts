@@ -1,64 +1,92 @@
 import type { z } from 'zod'
 import type { keyPhraseSchema } from './keyphrase-schema'
+import type { ParsedOutput } from './parser'
 
 export type Direction = { source: string; target: string }
 export type Meta = { direction: Direction | null; model: string; fallback: boolean }
-export type StreamEvent = { generation: number } & (
+export type KeyPhrase = z.infer<typeof keyPhraseSchema>
+type DictionaryResult = { kind: 'ready'; value: KeyPhrase } | { kind: 'failed'; message: string }
+type Dictionary = { kind: 'idle' } | { kind: 'loading' } | DictionaryResult
+type Failure = { message: string; retryable: boolean; missingKeys: boolean }
+type Input = { source: string; truncated: boolean }
+type Base = { generation: number }
+type InputStage = Input & { meta: Meta | null } & (
+    | { kind: 'requesting' | 'streaming' | 'aborted' }
+    | { kind: 'done'; dictionary: Dictionary }
+    | ({ kind: 'error' } & Failure)
+  )
+type EmptyStage = { kind: 'idle' | 'capturing' | 'capture-aborted' }
+
+export type TranslationSession = Base & (EmptyStage | (InputStage & { raw: string }))
+export type TranslationDisplay = Base & { revision: number } & (
+    | EmptyStage
+    | (InputStage & { output: ParsedOutput })
+  )
+
+export type SessionStart = { kind: 'capture' | 'reset' } | ({ kind: 'input' } & Input)
+export type SessionUpdate =
+  | SessionStart
   | { kind: 'meta'; meta: Meta }
   | { kind: 'text'; text: string }
-  | { kind: 'done' }
-  | { kind: 'error'; message: string; retryable: boolean; missingKeys: boolean }
-)
-type Base = { generation: number }
-type Input = Base & { source: string; truncated: boolean }
-type Output = Input & { raw: string; meta: Meta | null }
-export type TranslationSession =
-  | (Base & { kind: 'idle' })
-  | (Base & { kind: 'capturing' })
-  | (Input & { kind: 'requesting'; raw: ''; meta: Meta | null })
-  | (Output & { kind: 'streaming' | 'done' | 'aborted' })
-  | (Output & { kind: 'error'; message: string; retryable: boolean; missingKeys: boolean })
-export type SessionAction =
-  | { kind: 'capture'; generation: number }
-  | { kind: 'input'; generation: number; source: string; truncated: boolean }
-  | { kind: 'reset'; generation: number }
-  | { kind: 'abort'; generation: number }
-  | StreamEvent
+  | { kind: 'done'; lookup: boolean; direction: Direction }
+  | { kind: 'dictionary'; result: DictionaryResult }
+  | ({ kind: 'error' } & Failure)
+  | { kind: 'abort' }
+export type SessionAction = Base & SessionUpdate
+
 export const initialSession: TranslationSession = { kind: 'idle', generation: 0 }
+export const initialDisplay: TranslationDisplay = { ...initialSession, revision: 0 }
+
+export function canAbort(state: TranslationSession | TranslationDisplay) {
+  return (
+    state.kind === 'capturing' ||
+    state.kind === 'requesting' ||
+    state.kind === 'streaming' ||
+    (state.kind === 'done' && state.dictionary.kind === 'loading')
+  )
+}
+
 export function sessionReducer(
   state: TranslationSession,
   event: SessionAction,
 ): TranslationSession {
-  if (event.generation < state.generation) return state
-  if (event.kind === 'capture') return { kind: 'capturing', generation: event.generation }
-  if (event.kind === 'input')
-    return {
-      kind: 'requesting',
-      generation: event.generation,
-      source: event.source,
-      truncated: event.truncated,
-      raw: '',
-      meta: null,
-    }
-  if (event.kind === 'reset') return { kind: 'idle', generation: event.generation }
-  if (event.kind === 'abort' && event.generation === state.generation && state.kind === 'capturing')
-    return {
-      kind: 'aborted',
-      generation: state.generation,
-      source: '',
-      truncated: false,
-      raw: '',
-      meta: null,
-    }
-  if (event.generation !== state.generation || !('raw' in state)) return state
-  if (state.kind === 'aborted' || state.kind === 'error' || state.kind === 'done') return state
+  const { generation } = event
+  const fromCapture = generation === state.generation && state.kind === 'capturing'
+  if (event.kind === 'capture')
+    return generation > state.generation ? { kind: 'capturing', generation } : state
+  if (event.kind === 'input') {
+    return generation > state.generation || fromCapture
+      ? {
+          kind: 'requesting',
+          generation,
+          source: event.source,
+          truncated: event.truncated,
+          raw: '',
+          meta: null,
+        }
+      : state
+  }
+  if (event.kind === 'reset')
+    return generation > state.generation || fromCapture ? { kind: 'idle', generation } : state
+  if (generation !== state.generation) return state
+  if (fromCapture && event.kind === 'abort') return { kind: 'capture-aborted', generation }
+  if (state.kind === 'done' && state.dictionary.kind === 'loading') {
+    if (event.kind === 'abort') return { ...state, dictionary: { kind: 'idle' } }
+    if (event.kind === 'dictionary') return { ...state, dictionary: event.result }
+  }
+  if (state.kind !== 'requesting' && state.kind !== 'streaming') return state
   switch (event.kind) {
     case 'meta':
       return { ...state, meta: event.meta }
     case 'text':
       return { ...state, kind: 'streaming', raw: state.raw + event.text }
     case 'done':
-      return { ...state, kind: 'done' }
+      return {
+        ...state,
+        kind: 'done',
+        dictionary: { kind: event.lookup ? 'loading' : 'idle' },
+        meta: state.meta && { ...state.meta, direction: event.direction },
+      }
     case 'error':
       return {
         ...state,
@@ -69,12 +97,7 @@ export function sessionReducer(
       }
     case 'abort':
       return { ...state, kind: 'aborted' }
+    case 'dictionary':
+      return state
   }
 }
-export type KeyPhrase = z.infer<typeof keyPhraseSchema>
-export type KeyPhraseState = { generation: number } & (
-  | { kind: 'idle' }
-  | { kind: 'loading' }
-  | { kind: 'ready'; value: KeyPhrase }
-  | { kind: 'failed'; message: string }
-)

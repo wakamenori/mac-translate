@@ -133,7 +133,13 @@ it('reduces sessions, ignores stale generations and terminal events', () => {
   expect(streaming.kind).toBe('streaming')
   const aborted = sessionReducer(streaming, { kind: 'abort', generation: 2 })
   expect(aborted.kind).toBe('aborted')
-  expect(sessionReducer(aborted, { kind: 'done', generation: 2 })).toEqual(aborted)
+  const done = {
+    kind: 'done',
+    generation: 2,
+    lookup: false,
+    direction: { source: 'en', target: 'ja' },
+  } satisfies Parameters<typeof sessionReducer>[1]
+  expect(sessionReducer(aborted, done)).toBe(aborted)
   const error = sessionReducer(requesting, {
     kind: 'error',
     generation: 2,
@@ -142,7 +148,7 @@ it('reduces sessions, ignores stale generations and terminal events', () => {
     missingKeys: false,
   })
   expect(error).toMatchObject({ kind: 'error', source: 'hello', retryable: true })
-  expect(sessionReducer(streaming, { kind: 'done', generation: 2 }).kind).toBe('done')
+  expect(sessionReducer(streaming, done).kind).toBe('done')
 })
 it('parses SSE split at every character with comments, CRLF and multiline data', () => {
   const raw = ': ping\r\ndata: {"text":"あ"}\r\n\r\ndata: a\ndata: b\n\ndata: [DONE]\n\n'
@@ -157,7 +163,10 @@ it('parses SSE split at every character with comments, CRLF and multiline data',
 it('aborts capture before text is available and drops its delayed response', () => {
   const capturing = sessionReducer(initialSession, { kind: 'capture', generation: 1 })
   const aborted = sessionReducer(capturing, { kind: 'abort', generation: 1 })
-  expect(aborted.kind).toBe('aborted')
+  expect(aborted.kind).toBe('capture-aborted')
+  expect(
+    sessionReducer(aborted, { kind: 'input', generation: 1, source: 'stale', truncated: false }),
+  ).toBe(aborted)
   const next = sessionReducer(aborted, { kind: 'capture', generation: 2 })
   expect(
     sessionReducer(next, { kind: 'input', generation: 1, source: 'stale', truncated: false }),

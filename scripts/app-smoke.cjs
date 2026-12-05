@@ -292,12 +292,12 @@ app.once('browser-window-created', (_event, win) => {
         { text: 'draft', start: 2, end: 4 },
       )
       await evaluate('window.yakusu.invoke("translation:start","test")')
-      await waitUntil(async () => (await get()).session.kind === 'done')
+      await waitUntil(async () => (await get()).translation.kind === 'done')
       await waitUntil(() =>
         evaluate('document.querySelector(".translation")?.textContent.includes("確認しました")'),
       )
-      await waitUntil(async () => (await get()).keyPhrase.kind === 'ready')
-      assert.equal((await get()).session.meta.fallback, true)
+      await waitUntil(async () => (await get()).translation.dictionary?.kind === 'ready')
+      assert.equal((await get()).translation.meta.fallback, true)
       assert.equal(
         await evaluate('document.querySelector(".translation a").href'),
         'https://example.com/test',
@@ -311,15 +311,17 @@ app.once('browser-window-created', (_event, win) => {
       await waitUntil(() => copiedText.includes('確認しました'))
       await waitUntil(() => evaluate('!!document.querySelector(".copy-toast")'))
       await evaluate('window.yakusu.invoke("translation:start","disconnect")')
-      await waitUntil(async () => (await get()).session.kind === 'error')
-      assert.equal((await get()).session.source, 'disconnect')
+      await waitUntil(async () => (await get()).translation.kind === 'error')
+      assert.equal((await get()).translation.source, 'disconnect')
       await evaluate('window.yakusu.invoke("translation:start","slow")')
-      await waitUntil(async () => (await get()).session.kind === 'requesting')
-      await evaluate('window.yakusu.invoke("translation:abort")')
-      assert.equal((await get()).session.kind, 'aborted')
+      await waitUntil(async () => (await get()).translation.kind === 'requesting')
+      await evaluate(
+        `window.yakusu.invoke("translation:abort", ${(await get()).translation.generation})`,
+      )
+      assert.equal((await get()).translation.kind, 'aborted')
       await evaluate('window.yakusu.invoke("translation:start","new sentence.")')
-      await waitUntil(async () => (await get()).session.kind === 'done')
-      assert.ok(!(await get()).session.raw.includes('stale'))
+      await waitUntil(async () => (await get()).translation.kind === 'done')
+      assert.ok(!(await get()).translation.output.translation.includes('stale'))
       const committed = readFileSync(snapshotPath, 'utf8')
       const update = `window.yakusu.invoke("settings:save",${JSON.stringify({ settings: { appearance: 'light', launchAtLogin: true }, keys: { groq: keyToStore } })})`
       failSettingsRename = true
