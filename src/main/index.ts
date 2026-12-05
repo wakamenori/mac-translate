@@ -3,6 +3,7 @@ import {
   BrowserWindow,
   Menu,
   clipboard,
+  dialog,
   globalShortcut,
   ipcMain,
   nativeTheme,
@@ -65,10 +66,12 @@ type Trace = {
 let trace: Trace | null = null
 const traceEnabled = process.env.YAKUSU_TRACE === '1'
 const userData = app.getPath('userData')
-const log = (event: string) => {
-  void appendFile(join(userData, 'app.log'), `${new Date().toISOString()} ${event}\n`, {
+const writeDiagnostic = (event: string) =>
+  appendFile(join(userData, 'app.log'), `${new Date().toISOString()} ${event}\n`, {
     mode: 0o600,
-  }).catch(() => {})
+  })
+const log = (event: string) => {
+  void writeDiagnostic(event).catch(() => {})
 }
 function emit(event: AppEvent) {
   if (window && !window.isDestroyed()) window.webContents.send(channels.event, event)
@@ -478,12 +481,18 @@ async function createWindow() {
   if (process.env.ELECTRON_RENDERER_URL) await window.loadURL(process.env.ELECTRON_RENDERER_URL)
   else await window.loadFile(join(__dirname, '../renderer/index.html'))
 }
+class SettingsLoadError extends Error {}
+
 async function main() {
   await mkdir(userData, { recursive: true })
-  store = new SettingsStore(
-    userData,
-    app.isPackaged ? {} : { groq: process.env.GROQ_API_KEY, openai: process.env.OPENAI_API_KEY },
-  )
+  try {
+    store = new SettingsStore(
+      userData,
+      app.isPackaged ? {} : { groq: process.env.GROQ_API_KEY, openai: process.env.OPENAI_API_KEY },
+    )
+  } catch {
+    throw new SettingsLoadError()
+  }
   if (importIndex >= 0) {
     const values = parseEnv(
       await readFile(
@@ -502,13 +511,8 @@ async function main() {
     process.stdout.write(`Stored: ${Object.keys(keys).join(', ') || 'none'}\n`, () => app.exit(0))
     return
   }
-  let wasOpenedAtLogin = false
-  try {
-    await store.migrate()
-    wasOpenedAtLogin = syncLoginItem()
-  } catch {
-    log('settings-migration-failed')
-  }
+  await store.migrate().catch(() => log('settings-migration-failed'))
+  const wasOpenedAtLogin = syncLoginItem()
   await store.unlock()
   nativeTheme.themeSource = store.get().appearance
   const helperPath = app.isPackaged
@@ -630,14 +634,23 @@ if (!app.requestSingleInstanceLock()) {
   void app
     .whenReady()
     .then(main)
-    .catch(() => {
+    .catch(async (error: unknown) => {
+      const settingsFailed = error instanceof SettingsLoadError
+      await writeDiagnostic(settingsFailed ? 'settings-load-failed' : 'startup-failed').catch(
+        () => {},
+      )
       if (importIndex >= 0) {
-        process.stderr.write(
-          'Key import failed. Check the file and encryption availability.\n',
-          () => app.exit(1),
-        )
+        const message = settingsFailed
+          ? 'Key import failed. Yakusu could not read its saved settings.\n'
+          : 'Key import failed. Check the file and encryption availability.\n'
+        process.stderr.write(message, () => app.exit(1))
       } else {
-        log('startup-failed')
+        dialog.showErrorBox(
+          'Yakusuを起動できませんでした',
+          settingsFailed
+            ? '保存済みの設定を読み込めませんでした。設定ファイルの破損や、このバージョンが対応していない形式が原因の可能性があります。'
+            : 'アプリの診断ログを確認してください。',
+        )
         app.exit(1)
       }
     })
