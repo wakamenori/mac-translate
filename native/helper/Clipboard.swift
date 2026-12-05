@@ -17,13 +17,21 @@ func captureSelection(
   prepareCopy: () throws(CaptureFailure) -> () -> Void
 ) -> CaptureResult {
   let initialCount = board.changeCount
-  let snapshot = (board.pasteboardItems ?? []).compactMap { original -> NSPasteboardItem? in
+  let types = board.types ?? []
+  let originals = board.pasteboardItems ?? []
+  guard board.changeCount == initialCount else { return .failure(.changedBeforeCopy) }
+  guard types.isEmpty || !originals.isEmpty else { return .failure(.unreadableClipboard) }
+  var snapshot: [NSPasteboardItem] = []
+  for original in originals {
     let item = NSPasteboardItem()
     for type in original.types {
-      if let data = original.data(forType: type) { item.setData(data, forType: type) }
+      guard let data = original.data(forType: type), item.setData(data, forType: type) else {
+        return .failure(.unreadableClipboard)
+      }
     }
-    return item.types.isEmpty ? nil : item
+    if !item.types.isEmpty { snapshot.append(item) }
   }
+  guard types.isEmpty || !snapshot.isEmpty else { return .failure(.unreadableClipboard) }
   guard board.changeCount == initialCount else { return .failure(.changedBeforeCopy) }
 
   let postCopy: () -> Void

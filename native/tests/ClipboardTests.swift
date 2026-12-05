@@ -3,6 +3,7 @@ import AppKit
 private final class TestPasteboard: CapturePasteboard {
   private let board = NSPasteboard.withUniqueName()
 
+  var hidesItems = false
   var afterSnapshotRead: (() -> Void)?
   var afterTextRead: (() -> Void)?
   var afterClear: (() -> Void)?
@@ -24,7 +25,7 @@ private final class TestPasteboard: CapturePasteboard {
       afterSnapshotRead = nil
       update?()
     }
-    return board.pasteboardItems
+    return hidesItems ? nil : board.pasteboardItems
   }
 
   var text: String? { board.string(forType: .string) }
@@ -75,6 +76,17 @@ struct ClipboardTests {
     guard case .failure(.notChanged) = timeout else { preconditionFailure("copy didn't time out") }
     precondition(ContinuousClock.now - start >= .milliseconds(300))
     precondition(noCopy.text == "original" && noCopy.changeCount == originalCount)
+
+    let unreadable = TestPasteboard()
+    unreadable.hidesItems = true
+    let unreadableCount = unreadable.changeCount
+    let denied = captureSelection(on: unreadable) {
+      preconditionFailure("prepared copy without a restorable snapshot")
+    }
+    guard case .failure(.unreadableClipboard) = denied else {
+      preconditionFailure("accepted an unreadable clipboard")
+    }
+    precondition(unreadable.text == "original" && unreadable.changeCount == unreadableCount)
 
     let duringSnapshot = TestPasteboard()
     duringSnapshot.afterSnapshotRead = { duringSnapshot.replace("external") }

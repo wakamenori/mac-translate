@@ -68,6 +68,7 @@ enum CaptureFailure: String, Error {
   case noPermission = "no-permission"
   case passwordManager = "password-manager"
   case modifiersHeld = "modifiers-held"
+  case unreadableClipboard = "unreadable-clipboard"
   case changedBeforeCopy = "changed-before-copy"
   case eventFailed = "event-failed"
   case notChanged = "not-changed"
