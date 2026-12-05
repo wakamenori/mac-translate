@@ -25,7 +25,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
-      - run: npm run build
+      - run: npm run dist:unsigned
+      - run: npm run verify:bundle
       - run: node scripts/helper-smoke.mjs
       - run: node node_modules/electron/install.js
       - run: npm run smoke
