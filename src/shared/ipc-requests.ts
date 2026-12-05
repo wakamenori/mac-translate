@@ -18,5 +18,6 @@ const catalog = {
   [channels.recording]: z.strictObject({ id: z.uuid(), active: z.boolean() }),
 }
 
+export type IPCInput<K extends RequestChannel> = z.input<(typeof catalog)[K]>
 export type IPCRequest<K extends RequestChannel> = z.output<(typeof catalog)[K]>
 export const requestSchemas: { [K in RequestChannel]: z.ZodType<IPCRequest<K>> } = catalog

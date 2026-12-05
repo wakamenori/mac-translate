@@ -1,4 +1,4 @@
-import type { IPCRequest } from './ipc-requests'
+import type { IPCInput } from './ipc-requests'
 import type { Settings, KeyAvailability, Permissions, ShortcutStatus } from './settings'
 import type { TranslationDisplay } from './session'
 export type AppSettings = {
@@ -43,7 +43,7 @@ export type AppEvent =
   | { kind: 'shortcutRecordingEnded'; id: string }
   | { kind: 'selection'; id: number }
 export type IPCArgs<K extends RequestChannel> =
-  IPCRequest<K> extends undefined ? [] : [request: IPCRequest<K>]
+  IPCInput<K> extends undefined ? [] : [request: IPCInput<K>]
 type BridgeMethod<K extends RequestChannel> = (...args: IPCArgs<K>) => Promise<IPCResponse<K>>
 export type Bridge = {
   getApp: BridgeMethod<typeof channels.get>

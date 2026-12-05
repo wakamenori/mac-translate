@@ -15,7 +15,7 @@
   },
   "overrides": [
     {
-      "files": ["src/renderer/**/*", "src/shared/**/*"],
+      "files": ["src/renderer/**/*", "src/shared/**/*", "src/preload/**/*"],
       "rules": {
         "import/no-nodejs-modules": "error",
         "import/no-dynamic-require": ["error", { "esmodule": true }],
@@ -39,6 +39,24 @@
               "**/preload/**"
             ]
           }
+        ]
+      }
+    },
+    {
+      "files": ["src/preload/**/*"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          { "patterns": ["**/main", "**/main/**", "**/renderer", "**/renderer/**"] }
+        ]
+      }
+    },
+    {
+      "files": ["src/main/**/*"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          { "patterns": ["**/preload", "**/preload/**", "**/renderer", "**/renderer/**"] }
         ]
       }
     },
