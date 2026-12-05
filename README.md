@@ -33,6 +33,45 @@ open dist/mac-arm64/Yakusu.app
 
 取り込みに成功すると、保存したキーの名前だけを表示します。Yakusuが起動中の場合は取り込みを中止します。⌘Qで終了してから再実行してください。配布ビルドは環境変数からキーを読みません。キーを含むファイルをリポジトリへ追加しないでください。
 
+## 配布前の確認
+
+macOS CIでは署名前のarm64アプリを組み立て、実行ファイルとElectron Frameworkのアーキテクチャ、同梱のSwiftヘルパー、`app.asar`のmain・preload・rendererを確認します。手元のApple Silicon Macでも、同じビルドの出力を使って確認できます。
+
+```sh
+output=$(mktemp -d)
+npm run dist:unsigned -- --config.directories.output="$output"
+npm run verify:bundle -- "$output/mac-arm64/Yakusu.app"
+```
+
+### 署名済みアプリの実機確認
+
+専用のテスト用macOSアカウントで行います。前回の配布版があれば、同じ `.signing/` を使い、前回のコミットでビルドして始めます。`open` の前にネットワークを切り、クリップボードやエディタには固定の試験文字列だけを使います。試験の開始時点では、テスト用アカウントのYakusuにアクセシビリティを許可していない状態にします。
+
+```sh
+npm run dist
+app="$PWD/dist/mac-arm64/Yakusu.app"
+scratch=$(mktemp -d)
+profile="$scratch/profile"
+mkdir "$profile"
+codesign --verify --deep --strict --verbose=2 "$app"
+codesign -d --verbose=4 "$app"
+codesign -d -r- "$app"
+open "$app" --args "--user-data-dir=$profile"
+```
+
+1. ウィンドウと設定が開くことを確認します。テキストエディットで `Yakusu capture sample` を選択し、`Yakusu clipboard sentinel` を入れたクリップボードで⌘Uを押します。許可前は設定に権限の案内が出て、選択文は取り込まれず、別の試験用文書にペーストすると元の文字列が残っていることを確認します。
+2. システム設定の「デバイスの制御とデータへのアクセス」でこのYakusuを許可します。アプリを終了して同じ `open` コマンドで起動し、設定に権限が有効と表示されることを確認します。テキストエディットに戻って同じ選択と⌘Uを試し、Yakusuの原文欄に選択文が出て、クリップボードは元の文字列に戻ることを確認します。選択を解除して⌘Uを押した場合は、原文が取り込まれず、クリップボードもそのまま残ることを確認します。この時点ではキーは未設定です。
+3. Yakusuを⌘Qで終了し、ネットワークを切ったまま、下のコマンドで固定のダミーキーを取り込みます。終了コードが0で `Stored: groq, openai` と出ること、同じプロファイルで起動し直すと設定で両方のキーが「設定済み」と表示されることを確認します。
+4. アプリを終了し、同じ `.signing/` で署名した今回の配布候補を同じ `.app` パスへ入れ替えます。初回配布では、手順1〜3を別ビルドで行ってから配布候補に入れ替えます。署名検証を繰り返し、`CDHash` が変わり、指定要件（`designated =>`）が一致することを確認します。ネットワークを切って同じプロファイルで再起動し、システム設定で許可し直さずに⌘Uで選択文を取り込めること、元のクリップボードが復元されること、両方のキーが引き続き「設定済み」であることを確認します。
+
+```sh
+printf '%s\n' 'GROQ_API_KEY=yakusu-release-test-groq' 'OPENAI_API_KEY=yakusu-release-test-openai' > "$scratch/test.env"
+env -u ELECTRON_RUN_AS_NODE "$app/Contents/MacOS/Yakusu" "--user-data-dir=$profile" --import-env "$scratch/test.env"
+open "$app" --args "--user-data-dir=$profile"
+```
+
+配布ごとにコミット、macOSのバージョン、署名情報（`CDHash` と指定要件）、CIの実行URL、実機での各確認結果を残し、両方の結果で配布可否を判断します。
+
 ## 操作
 
 - クイック翻訳は⌘U。ほかのアプリとキーが重なった場合は、設定で登録状況を確認してキーを変更できます。開発時は`YAKUSU_SHORTCUT='Command+Shift+Y' npm run dev`のように、この起動だけ変えられます。

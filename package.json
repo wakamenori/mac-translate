@@ -12,7 +12,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "build": "npm run helper && electron-vite build",
-    "dist": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --dir && scripts/sign.sh",
+    "dist": "npm run dist:unsigned && scripts/sign.sh",
+    "dist:unsigned": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --dir",
+    "verify:bundle": "node scripts/verify-bundle.cjs",
     "live-check": "env -u ELECTRON_RUN_AS_NODE node --env-file=.env node_modules/electron/cli.js scripts/live-check.cjs",
     "format": "oxfmt --write . && xcrun swift-format format -i -r native",
     "format:check": "oxfmt --check . && xcrun swift-format lint --strict -r native",
@@ -61,6 +63,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
