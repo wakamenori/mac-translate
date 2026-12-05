@@ -784,6 +784,9 @@ function SettingsPanel({
                     event.currentTarget.focus()
                     startRecording(key)
                   }}
+                  onBlur={() => {
+                    if (recording === key) finishRecording()
+                  }}
                   onKeyDown={(event) => record(event, key)}
                 >
                   {recording === key ? 'キーを押してください' : draft.shortcuts[key]}

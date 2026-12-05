@@ -512,6 +512,7 @@ async function createWindow() {
       .then(() => emit({ kind: 'settings' }))
       .catch(() => log('permission-refresh-failed'))
   })
+  window.on('blur', () => endShortcutRecording())
   window.on('hide', () => {
     endShortcutRecording()
     saveWindowBounds()

@@ -164,7 +164,7 @@ async function startRecording(evaluate) {
 async function checkRecording(win, evaluate) {
   const press = (key, options = {}) =>
     evaluate(
-      `document.querySelector('.shortcut-btn.recording').dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({ key, bubbles: true, ...options })}))`,
+      `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', ${JSON.stringify({ key, bubbles: true, ...options })}))`,
     )
   await checkRestored('startup')
   await startRecording(evaluate)
@@ -174,6 +174,17 @@ async function checkRecording(win, evaluate) {
   await startRecording(evaluate)
   await click(evaluate, '.settings-backdrop')
   await checkRestored('dismissing Settings with the backdrop')
+
+  await startRecording(evaluate)
+  await evaluate('document.querySelector(".settings-panel select").focus()')
+  await checkRestored('focusing another settings control')
+  await waitUntil(() => evaluate('!document.querySelector(".shortcut-btn.recording")'))
+  assert.ok(await evaluate('!!document.querySelector(".settings-panel")'))
+
+  await startRecording(evaluate)
+  win.emit('blur')
+  await checkRestored('the window losing focus')
+  await waitUntil(() => evaluate('!document.querySelector(".shortcut-btn.recording")'))
 
   await startRecording(evaluate)
   powerMonitor.emit('resume')
