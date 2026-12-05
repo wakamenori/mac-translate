@@ -11,14 +11,16 @@ npm ci
 npm run dev
 ```
 
-型チェック、テスト、ビルドは別のターミナルで実行できます。
+`npm run check`で整形、Lint、型チェック、ユニットテストを確認できます。`npm run format`で整形できます。
 
 ```sh
-npm run typecheck
-npm test
+npm run check
+npm run audit
 npm run build
 npm run dist
 ```
+
+アプリのnpm依存にネイティブアドオンはなく、Swiftヘルパーは `npm run helper` でビルドします。パッケージ作成時のnpm依存の再ビルドは無効にしています。ネイティブアドオンを追加する場合は、再ビルドを有効にする前に `node-gyp` と `tar` の互換性を確認します。
 
 アプリは`dist/mac-arm64/Yakusu.app`にできます。公証はしません。`npm run dist`の最後に`scripts/sign.sh`が、`.signing/`に置いた自己署名の証明書でアプリを署名します。証明書は初回に作られ、以後は同じものを使います。ビルドし直して入れ替えます。`dev`は`.env`の`GROQ_API_KEY`と`OPENAI_API_KEY`を読みます。Electronの初回ダウンロードも行い、開発環境にある`ELECTRON_RUN_AS_NODE`を除いて起動します。
 
@@ -48,13 +50,13 @@ open dist/mac-arm64/Yakusu.app
 
 `~/Library/Application Support/Yakusu/`に保存します。
 
-| ファイル | 内容 |
-| --- | --- |
-| `settings.json` | 言語、キー操作、外観など。APIキーは含まない |
+| ファイル        | 内容                                                                            |
+| --------------- | ------------------------------------------------------------------------------- |
+| `settings.json` | 言語、キー操作、外観など。APIキーは含まない                                     |
 | `keys.enc.json` | Electronの非同期safeStorageで暗号化したAPIキー。暗号鍵はmacOSキーチェーンで管理 |
-| `window.json` | 最後に隠したとき・終了したときの位置と大きさ |
-| `app.log` | ショートカット登録失敗などの短い診断コード |
-| `trace.jsonl` | `YAKUSU_TRACE=1`で起動した場合の翻訳時間 |
+| `window.json`   | 最後に隠したとき・終了したときの位置と大きさ                                    |
+| `app.log`       | ショートカット登録失敗などの短い診断コード                                      |
+| `trace.jsonl`   | `YAKUSU_TRACE=1`で起動した場合の翻訳時間                                        |
 
 トレースは1セッション1行です。`times`はショートカット処理または送信処理の開始からのmsで、`captureStart`、`captureEnd`、`windowShown`、`requestSent`、`responseHeaders`、`firstToken`、`done`を記録します。該当しない段階の項目はありません。モデル、文字数、結果コードも記録します。原文、訳文、APIキーは記録しません。`firstToken`はモデルのヘッダーを含む最初の本文トークンで、最初に表示された訳文の時刻とは異なります。
 
@@ -62,10 +64,11 @@ open dist/mac-arm64/Yakusu.app
 YAKUSU_TRACE=1 YAKUSU_SHORTCUT='Command+Shift+Y' npm run dev
 npm run helper
 node scripts/helper-smoke.mjs
-env -u ELECTRON_RUN_AS_NODE npx electron scripts/app-smoke.cjs
+node node_modules/electron/install.js
+npm run smoke
 node scripts/import-smoke.mjs
 ```
 
-GUIスモークとキー取り込みの確認は `npm run build` の後に実行します。GUIスモークは一時プロファイルと模擬API応答を使い、翻訳結果と設定画面の動作を確かめます。
+GUIスモークとキー取り込みの確認は`npm run build`の後に実行します。GUIスモークは一時プロファイルと模擬API応答を使い、翻訳結果と設定画面の動作を確かめます。キーチェーン、クリップボード、グローバルショートカットはテスト用の代替処理を使います。
 
 実際のAPIで翻訳を確認するには、`.env` にAPIキーを設定して `npm run live-check` を実行します。

@@ -2,17 +2,51 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { atom, useAtom } from 'jotai'
 import { channels, type AppSnapshot, type Bridge, type AppEvent } from '../../shared/ipc'
 import { hasBulletLines, parseOutput } from '../../shared/parser'
-import { initialSession, sessionReducer, type SessionAction, type TranslationSession, type KeyPhraseState } from '../../shared/session'
+import {
+  initialSession,
+  sessionReducer,
+  type SessionAction,
+  type TranslationSession,
+  type KeyPhraseState,
+} from '../../shared/session'
 import { defaultSettings, type Settings } from '../../shared/settings'
 
-declare global { interface Window { yakusu: Bridge } }
+declare global {
+  interface Window {
+    yakusu: Bridge
+  }
+}
 const sessionAtom = atom<TranslationSession>(initialSession)
 const phraseAtom = atom<KeyPhraseState>({ kind: 'idle', generation: 0 })
 const settingsAtom = atom<Settings>(defaultSettings)
 const inputAtom = atom('')
 const displayLanguage = new Intl.DisplayNames(['ja'], { type: 'language' })
-function languageName(code: string) { try { return displayLanguage.of(code) ?? code } catch { return code } }
-const languages = ['ja', 'en', 'zh', 'zh-TW', 'ko', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'ar', 'hi', 'vi', 'th', 'id', 'uk']
+function languageName(code: string) {
+  try {
+    return displayLanguage.of(code) ?? code
+  } catch {
+    return code
+  }
+}
+const languages = [
+  'ja',
+  'en',
+  'zh',
+  'zh-TW',
+  'ko',
+  'es',
+  'fr',
+  'de',
+  'it',
+  'pt',
+  'ru',
+  'ar',
+  'hi',
+  'vi',
+  'th',
+  'id',
+  'uk',
+]
 function formatShortcut(accelerator: string) {
   return accelerator
     .replaceAll('Command', '⌘')
@@ -24,17 +58,29 @@ function formatShortcut(accelerator: string) {
 function selectedText(): string {
   const focused = document.activeElement
   if (focused instanceof HTMLInputElement && focused.type === 'password') return ''
-  if (focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement) return focused.value.slice(focused.selectionStart ?? 0, focused.selectionEnd ?? 0)
+  if (focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement)
+    return focused.value.slice(focused.selectionStart ?? 0, focused.selectionEnd ?? 0)
   return window.getSelection()?.toString() ?? ''
 }
 function Icon({ name, size = 15 }: { name: 'settings' | 'copy' | 'close'; size?: number }) {
   const paths = {
-    settings: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4',
+    settings:
+      'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4',
     copy: 'M8 8h12v12H8zM16 8V4H4v12h4',
-    close: 'm6 6 12 12M6 18 18 6'
+    close: 'm6 6 12 12M6 18 18 6',
   }
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
       <path d={paths[name]} />
     </svg>
   )
@@ -45,21 +91,50 @@ function FadeText({ text }: { text: string }) {
   useLayoutEffect(() => {
     const old = previous.current
     if (text === old) return
-    const next = { start: text.startsWith(old) ? old.length : 0, end: text.length, at: performance.now() }
-    setSegments(parts => text.startsWith(old) ? [...parts, next] : [next])
+    const next = {
+      start: text.startsWith(old) ? old.length : 0,
+      end: text.length,
+      at: performance.now(),
+    }
+    setSegments((parts) => (text.startsWith(old) ? [...parts, next] : [next]))
     previous.current = text
   }, [text])
-  const spans = (start: number, end: number) => segments.flatMap(segment => {
-    const a = Math.max(start, segment.start), b = Math.min(end, segment.end)
-    return a < b ? [<span className="new-text" style={{ animationDelay: `-${Math.min(200, performance.now() - segment.at)}ms` }} key={segment.start}>{text.slice(a, b)}</span>] : []
-  })
+  const spans = (start: number, end: number) =>
+    segments.flatMap((segment) => {
+      const a = Math.max(start, segment.start),
+        b = Math.min(end, segment.end)
+      return a < b
+        ? [
+            <span
+              className="new-text"
+              style={{ animationDelay: `-${Math.min(200, performance.now() - segment.at)}ms` }}
+              key={segment.start}
+            >
+              {text.slice(a, b)}
+            </span>,
+          ]
+        : []
+    })
   const nodes = []
   let offset = 0
   for (const match of text.matchAll(/https?:\/\/[^\s<>]+/g)) {
     const start = match.index
     if (start > offset) nodes.push(<span key={offset}>{spans(offset, start)}</span>)
     const url = match[0]
-    nodes.push(<a key={start} href={url} onClick={event => { event.preventDefault(); void window.yakusu.invoke(channels.link, url) }}>{spans(start, start + url.length)}</a>)
+    nodes.push(
+      <a
+        key={start}
+        href={url}
+        onClick={(event) => {
+          event.preventDefault()
+          void window.yakusu
+            .invoke(channels.link, url)
+            .catch(() => console.warn('open-link-failed'))
+        }}
+      >
+        {spans(start, start + url.length)}
+      </a>,
+    )
     offset = start + url.length
   }
   if (offset < text.length) nodes.push(<span key={offset}>{spans(offset, text.length)}</span>)
@@ -80,62 +155,117 @@ export function App() {
   const model = useRef<TranslationSession>(initialSession)
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const parsed = parseOutput('raw' in session ? session.raw : '', ['done', 'error', 'aborted'].includes(session.kind), 'source' in session && hasBulletLines(session.source))
+  const parsed = parseOutput(
+    'raw' in session ? session.raw : '',
+    ['done', 'error', 'aborted'].includes(session.kind),
+    'source' in session && hasBulletLines(session.source),
+  )
   const direction = parsed.direction ?? ('meta' in session ? session.meta?.direction : null)
   const busy = ['capturing', 'requesting', 'streaming'].includes(session.kind)
   const publish = () => setSession(model.current)
   const refresh = async (initial = false) => {
     const next = await window.yakusu.invoke(channels.get, undefined)
-    setSnapshot(next); setSettings(next.settings)
+    setSnapshot(next)
+    setSettings(next.settings)
     if (initial) {
       const current = model.current
-      if (next.session.generation > current.generation || next.session.generation === current.generation && (!('raw' in current) || 'raw' in next.session && next.session.raw.length >= current.raw.length)) {
-        model.current = next.session; publish(); setPhrase(next.keyPhrase)
+      if (
+        next.session.generation > current.generation ||
+        (next.session.generation === current.generation &&
+          (!('raw' in current) ||
+            ('raw' in next.session && next.session.raw.length >= current.raw.length)))
+      ) {
+        model.current = next.session
+        publish()
+        setPhrase(next.keyPhrase)
         if ('source' in next.session && next.session.source) setInput(next.session.source)
       }
     }
   }
   useEffect(() => {
-    const flush = () => { if (flushTimer.current) clearTimeout(flushTimer.current); flushTimer.current = null; if (!document.hidden) publish() }
+    const flush = () => {
+      if (flushTimer.current) clearTimeout(flushTimer.current)
+      flushTimer.current = null
+      if (!document.hidden) publish()
+    }
     const onAction = (action: SessionAction) => {
       const before = model.current
       model.current = sessionReducer(before, action)
       // The reply opens with a header line the user never sees, so "first" means the first visible translation text.
-      const first = action.kind === 'text' && !parseOutput('raw' in before ? before.raw : '', false, 'source' in before && hasBulletLines(before.source)).translation
+      const first =
+        action.kind === 'text' &&
+        !parseOutput(
+          'raw' in before ? before.raw : '',
+          false,
+          'source' in before && hasBulletLines(before.source),
+        ).translation
       if (action.kind !== 'text' || first) flush()
       else if (!document.hidden && !flushTimer.current) flushTimer.current = setTimeout(flush, 100)
-      if (action.kind === 'input') { setInput(action.source); setCopied(false) }
-      else if (action.kind === 'capture') { setCopied(false) }
+      if (action.kind === 'input') {
+        setInput(action.source)
+        setCopied(false)
+      } else if (action.kind === 'capture') {
+        setCopied(false)
+      }
     }
     const unsubscribe = window.yakusu.subscribe((event: AppEvent) => {
       switch (event.kind) {
-        case 'session': onAction(event.action); break
-        case 'keyPhrase': setPhrase(current => event.state.generation >= current.generation ? event.state : current); break
-        case 'settings': void refresh().catch(() => {}); break
+        case 'session':
+          onAction(event.action)
+          break
+        case 'keyPhrase':
+          setPhrase((current) =>
+            event.state.generation >= current.generation ? event.state : current,
+          )
+          break
+        case 'settings':
+          void refresh().catch(() => console.warn('settings-refresh-failed'))
+          break
         case 'copied':
           setCopied(true)
           if (copyTimer.current) clearTimeout(copyTimer.current)
           copyTimer.current = setTimeout(() => setCopied(false), 1600)
           break
-        case 'openSettings': setSettingsOpen(true); break
+        case 'openSettings':
+          setSettingsOpen(true)
+          break
         case 'focusInput':
-          if (event.clear) { setInput(''); textarea.current?.setSelectionRange(0, 0) }
-          textarea.current?.focus({ preventScroll: true }); break
-        case 'selection': void window.yakusu.invoke(channels.selection, { id: event.id, text: selectedText() }); break
+          if (event.clear) {
+            setInput('')
+            textarea.current?.setSelectionRange(0, 0)
+          }
+          textarea.current?.focus({ preventScroll: true })
+          break
+        case 'selection':
+          void window.yakusu
+            .invoke(channels.selection, { id: event.id, text: selectedText() })
+            .catch(() => console.warn('selection-reply-failed'))
+          break
       }
     })
-    void refresh(true).catch(() => setConnectionError('アプリに接続できませんでした。開き直してください'))
+    void refresh(true).catch(() =>
+      setConnectionError('アプリに接続できませんでした。開き直してください'),
+    )
     const visibility = () => {
       setVisible(!document.hidden)
       if (document.hidden) {
         if (flushTimer.current) clearTimeout(flushTimer.current)
         flushTimer.current = null
         if (copyTimer.current) clearTimeout(copyTimer.current)
-        copyTimer.current = null; setCopied(false)
-      } else { publish(); textarea.current?.focus({ preventScroll: true }) }
+        copyTimer.current = null
+        setCopied(false)
+      } else {
+        publish()
+        textarea.current?.focus({ preventScroll: true })
+      }
     }
     document.addEventListener('visibilitychange', visibility)
-    return () => { unsubscribe(); document.removeEventListener('visibilitychange', visibility); if (flushTimer.current) clearTimeout(flushTimer.current); if (copyTimer.current) clearTimeout(copyTimer.current) }
+    return () => {
+      unsubscribe()
+      document.removeEventListener('visibilitychange', visibility)
+      if (flushTimer.current) clearTimeout(flushTimer.current)
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+    }
   }, [])
   useLayoutEffect(() => {
     const el = textarea.current
@@ -143,43 +273,87 @@ export function App() {
     el.style.height = 'auto'
     el.style.height = `${Math.min(112, Math.max(22, el.scrollHeight))}px`
   }, [input])
-  useEffect(() => { document.documentElement.dataset.appearance = settings.appearance }, [settings.appearance])
-  useEffect(() => { if (session.kind === 'error' && session.missingKeys) setSettingsOpen(true) }, [session.kind])
-  const copy = async () => {
+  useEffect(() => {
+    document.documentElement.dataset.appearance = settings.appearance
+  }, [settings.appearance])
+  useEffect(() => {
+    if (session.kind === 'error' && session.missingKeys) setSettingsOpen(true)
+  }, [session.kind])
+  const copy = () => {
     if (!parsed.translation) return
-    await window.yakusu.invoke(channels.copy, undefined)
-    setCopied(true)
-    if (copyTimer.current) clearTimeout(copyTimer.current)
-    copyTimer.current = setTimeout(() => setCopied(false), 1600)
+    void window.yakusu
+      .invoke(channels.copy, undefined)
+      .then(() => {
+        setCopied(true)
+        if (copyTimer.current) clearTimeout(copyTimer.current)
+        copyTimer.current = setTimeout(() => setCopied(false), 1600)
+      })
+      .catch(() => setConnectionError('コピーできませんでした'))
+  }
+  const abortTranslation = () => {
+    void window.yakusu
+      .invoke(channels.abort, undefined)
+      .catch(() => setConnectionError('翻訳を中断できませんでした'))
   }
   useEffect(() => {
     let lastEscape = -Infinity
     const keydown = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return
       if (event.key === 'Escape') {
-        if (settingsOpen) { setSettingsOpen(false); return }
-        if (performance.now() - lastEscape < 500 && busy) void window.yakusu.invoke(channels.abort, undefined)
+        if (settingsOpen) {
+          setSettingsOpen(false)
+          return
+        }
+        if (performance.now() - lastEscape < 500 && busy) abortTranslation()
         lastEscape = performance.now()
       }
-      if (event.metaKey && event.key.toLowerCase() === 'c' && !selectedText() && parsed.translation) { event.preventDefault(); void copy() }
+      if (
+        event.metaKey &&
+        event.key.toLowerCase() === 'c' &&
+        !selectedText() &&
+        parsed.translation
+      ) {
+        event.preventDefault()
+        copy()
+      }
     }
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
   }, [busy, parsed.translation, settingsOpen])
+  const submit = (text: string) => {
+    void window.yakusu
+      .invoke(channels.start, text)
+      .catch(() => setConnectionError('送信できませんでした'))
+  }
   const translateText = (text: string) => {
     if (!text.trim()) return
     setInput(text)
-    void window.yakusu.invoke(channels.start, text).catch(() => setConnectionError('送信できませんでした'))
+    submit(text)
   }
-  const send = () => { if (input.trim()) void window.yakusu.invoke(channels.start, input).catch(() => setConnectionError('送信できませんでした')) }
+  const send = () => {
+    if (input.trim()) submit(input)
+  }
   const submitKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.key !== 'Enter') return
-    if (settings.sendKey === 'enter' ? !event.shiftKey && !event.altKey && !event.ctrlKey : event.metaKey) { event.preventDefault(); send() }
+    if (
+      settings.sendKey === 'enter'
+        ? !event.shiftKey && !event.altKey && !event.ctrlKey
+        : event.metaKey
+    ) {
+      event.preventDefault()
+      send()
+    }
   }
   const sendShortcutLabel = settings.sendKey === 'enter' ? 'Enter' : '⌘↵'
   const quickShortcutLabel = formatShortcut(snapshot?.shortcuts.quick.accelerator ?? 'Command+U')
-  const statusDotClass = busy ? 'status-dot working' : session.kind === 'done' && parsed.translation ? 'status-dot ready' : 'status-dot idle'
-  const missingPermissions = Boolean(snapshot && (!snapshot.permissions.accessibility || !snapshot.permissions.postEvent))
+  const statusDotClass = busy
+    ? 'status-dot working'
+    : session.kind === 'done' && parsed.translation
+      ? 'status-dot ready'
+      : 'status-dot idle'
+  const missingPermissions = Boolean(
+    snapshot && (!snapshot.permissions.accessibility || !snapshot.permissions.postEvent),
+  )
 
   return (
     <div className={`app ${visible ? '' : 'hidden-app'}`}>
@@ -188,13 +362,17 @@ export function App() {
           {direction ? (
             <>
               <strong>{languageName(direction.source)}</strong>
-              <span className="dir-arrow" aria-hidden="true">→</span>
+              <span className="dir-arrow" aria-hidden="true">
+                →
+              </span>
               <strong>{languageName(direction.target)}</strong>
             </>
           ) : session.kind === 'idle' ? (
             <>
               <span>{languageName(settings.yourLanguage)}</span>
-              <span className="dir-arrow" aria-hidden="true">⇄</span>
+              <span className="dir-arrow" aria-hidden="true">
+                ⇄
+              </span>
               <span>{languageName(settings.translationLanguage)}</span>
             </>
           ) : busy ? (
@@ -212,7 +390,7 @@ export function App() {
             title="訳文をコピー ⌘C"
             aria-label="訳文をコピー"
             disabled={!parsed.translation}
-            onClick={() => { void copy() }}
+            onClick={copy}
           >
             <Icon name="copy" size={14} />
             <span>コピー</span>
@@ -242,7 +420,7 @@ export function App() {
           rows={1}
           autoFocus
           value={input}
-          onChange={event => setInput(event.target.value)}
+          onChange={(event) => setInput(event.target.value)}
           onKeyDown={submitKey}
           placeholder={`ここに直接入力して翻訳 (${sendShortcutLabel})…`}
           spellCheck={false}
@@ -266,13 +444,23 @@ export function App() {
       )}
 
       <main className="canvas" aria-label="翻訳の結果" aria-busy={busy}>
-        {connectionError && <p role="alert" className="error-card">{connectionError}</p>}
+        {connectionError && (
+          <p role="alert" className="error-card">
+            {connectionError}
+          </p>
+        )}
 
         {session.kind === 'idle' ? (
           <div className="empty">
-            <div className="empty-mark" aria-hidden="true">訳</div>
+            <div className="empty-mark" aria-hidden="true">
+              訳
+            </div>
             <h1>ことばを、すっと。</h1>
-            <p>上部に文章を入力するか、ほかのアプリで<br />テキストを選んでショートカットを押してください。</p>
+            <p>
+              上部に文章を入力するか、ほかのアプリで
+              <br />
+              テキストを選んでショートカットを押してください。
+            </p>
             <kbd className="empty-kbd">{quickShortcutLabel}</kbd>
           </div>
         ) : (
@@ -299,8 +487,12 @@ export function App() {
                 <ul className="explanation">
                   {parsed.explanation.map((line, index) => (
                     <li key={index}>
-                      <span className="note-num" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
-                      <span className="note-text"><FadeText text={line} /></span>
+                      <span className="note-num" aria-hidden="true">
+                        {String(index + 1).padStart(2, '0')}
+                      </span>
+                      <span className="note-text">
+                        <FadeText text={line} />
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -317,8 +509,12 @@ export function App() {
                   <>
                     <div className="dict-head">
                       <span className="dict-word">{phrase.value.term}</span>
-                      {phrase.value.phonetic && <span className="dict-ipa">{phrase.value.phonetic}</span>}
-                      {phrase.value.partOfSpeech && <span className="dict-pos">{phrase.value.partOfSpeech}</span>}
+                      {phrase.value.phonetic && (
+                        <span className="dict-ipa">{phrase.value.phonetic}</span>
+                      )}
+                      {phrase.value.partOfSpeech && (
+                        <span className="dict-pos">{phrase.value.partOfSpeech}</span>
+                      )}
                     </div>
                     <p className="dict-meaning">{phrase.value.meaning}</p>
                     {phrase.value.example && (
@@ -334,8 +530,14 @@ export function App() {
                         <span className="dict-syn-label">類語</span>
                         {phrase.value.synonyms.map((syn, idx) => (
                           <span key={syn} className="dict-syn-item">
-                            {idx > 0 && <span className="dict-syn-sep" aria-hidden="true">·</span>}
-                            <button className="syn-btn" onClick={() => translateText(syn)}>{syn}</button>
+                            {idx > 0 && (
+                              <span className="dict-syn-sep" aria-hidden="true">
+                                ·
+                              </span>
+                            )}
+                            <button className="syn-btn" onClick={() => translateText(syn)}>
+                              {syn}
+                            </button>
                           </span>
                         ))}
                       </div>
@@ -349,9 +551,15 @@ export function App() {
               <div role="alert" className="error-card">
                 <p>{session.message}</p>
                 {session.missingKeys ? (
-                  <button className="error-action-btn" onClick={() => setSettingsOpen(true)}>設定をひらく</button>
-                ) : session.retryable && (
-                  <button className="error-action-btn" onClick={() => { void window.yakusu.invoke(channels.start, session.source) }}>もう一度</button>
+                  <button className="error-action-btn" onClick={() => setSettingsOpen(true)}>
+                    設定をひらく
+                  </button>
+                ) : (
+                  session.retryable && (
+                    <button className="error-action-btn" onClick={() => submit(session.source)}>
+                      もう一度
+                    </button>
+                  )
                 )}
               </div>
             )}
@@ -367,21 +575,25 @@ export function App() {
         <div className="footer-left">
           <span className={statusDotClass} aria-hidden="true" />
           {busy ? (
-            <span className="footer-status working">{session.kind === 'streaming' ? 'ほんやく中' : '考えています'}</span>
+            <span className="footer-status working">
+              {session.kind === 'streaming' ? 'ほんやく中' : '考えています'}
+            </span>
           ) : session.kind === 'aborted' ? (
             <span className="footer-status">中断しました</span>
           ) : session.kind === 'done' && parsed.translation ? (
-            <button className="footer-copy-btn" onClick={() => { void copy() }}>
+            <button className="footer-copy-btn" onClick={copy}>
               <span>コピー</span>
               <kbd className="kbd">⌘C</kbd>
             </button>
           ) : (
-            <span className="footer-status">選択なしで <kbd className="kbd">⌘C</kbd> で訳文をコピー</span>
+            <span className="footer-status">
+              選択なしで <kbd className="kbd">⌘C</kbd> で訳文をコピー
+            </span>
           )}
         </div>
         <div className="footer-right">
           {busy ? (
-            <button className="abort-btn" onClick={() => { void window.yakusu.invoke(channels.abort, undefined) }}>
+            <button className="abort-btn" onClick={abortTranslation}>
               <span>中断する</span>
               <kbd className="kbd">Esc ×2</kbd>
             </button>
@@ -391,50 +603,113 @@ export function App() {
         </div>
       </footer>
 
-      {copied && <div className="copy-toast" role="status">訳文をコピーしました</div>}
+      {copied && (
+        <div className="copy-toast" role="status">
+          訳文をコピーしました
+        </div>
+      )}
 
       {settingsOpen && snapshot && (
         <SettingsPanel
           snapshot={{ ...snapshot, settings }}
-          onClose={() => { setSettingsOpen(false); textarea.current?.focus({ preventScroll: true }) }}
-          onSave={next => { setSnapshot(next); setSettings(next.settings) }}
+          onClose={() => {
+            setSettingsOpen(false)
+            textarea.current?.focus({ preventScroll: true })
+          }}
+          onSave={(next) => {
+            setSnapshot(next)
+            setSettings(next.settings)
+          }}
         />
       )}
     </div>
   )
 }
 
-function SettingsPanel({ snapshot, onClose, onSave }: { snapshot: AppSnapshot; onClose: () => void; onSave: (value: AppSnapshot) => void }) {
+function SettingsPanel({
+  snapshot,
+  onClose,
+  onSave,
+}: {
+  snapshot: AppSnapshot
+  onClose: () => void
+  onSave: (value: AppSnapshot) => void
+}) {
   const [draft, setDraft] = useState(snapshot.settings)
-  const [groq, setGroq] = useState(''), [openai, setOpenai] = useState('')
+  const [groq, setGroq] = useState(''),
+    [openai, setOpenai] = useState('')
   const [recording, setRecording] = useState<'quick' | 'open' | null>(null)
-  const [message, setMessage] = useState(''), [saving, setSaving] = useState(false)
-  const change = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft(current => ({ ...current, [key]: value }))
-  useEffect(() => { void window.yakusu.invoke('shortcuts:recording', recording !== null) }, [recording])
+  const [message, setMessage] = useState(''),
+    [saving, setSaving] = useState(false)
+  const change = <K extends keyof Settings>(key: K, value: Settings[K]) =>
+    setDraft((current) => ({ ...current, [key]: value }))
+  useEffect(() => {
+    void window.yakusu
+      .invoke(channels.recording, recording !== null)
+      .catch(() => setMessage('ショートカットの記録状態を変更できませんでした'))
+  }, [recording])
   const record = (event: KeyboardEvent, key: 'quick' | 'open') => {
     if (recording !== key) return
-    event.preventDefault(); event.stopPropagation()
+    event.preventDefault()
+    event.stopPropagation()
     if (['Meta', 'Control', 'Shift', 'Alt'].includes(event.key)) return
-    if (event.key === 'Escape') { setRecording(null); return }
-    const modifiers = [event.metaKey ? 'Command' : '', event.ctrlKey ? 'Control' : '', event.altKey ? 'Alt' : '', event.shiftKey ? 'Shift' : ''].filter(Boolean)
-    if (!modifiers.length) { setMessage('⌘などの修飾キーと組み合わせてください'); return }
-    const keyName = event.code.startsWith('Key') ? event.code.slice(3) : event.code.startsWith('Digit') ? event.code.slice(5) : event.key === ' ' ? 'Space' : event.key.startsWith('Arrow') ? event.key.slice(5) : event.key
-    change('shortcuts', { ...draft.shortcuts, [key]: [...modifiers, keyName].join('+') }); setRecording(null)
+    if (event.key === 'Escape') {
+      setRecording(null)
+      return
+    }
+    const modifiers = [
+      event.metaKey ? 'Command' : '',
+      event.ctrlKey ? 'Control' : '',
+      event.altKey ? 'Alt' : '',
+      event.shiftKey ? 'Shift' : '',
+    ].filter(Boolean)
+    if (!modifiers.length) {
+      setMessage('⌘などの修飾キーと組み合わせてください')
+      return
+    }
+    const keyName = event.code.startsWith('Key')
+      ? event.code.slice(3)
+      : event.code.startsWith('Digit')
+        ? event.code.slice(5)
+        : event.key === ' '
+          ? 'Space'
+          : event.key.startsWith('Arrow')
+            ? event.key.slice(5)
+            : event.key
+    change('shortcuts', { ...draft.shortcuts, [key]: [...modifiers, keyName].join('+') })
+    setRecording(null)
   }
   const save = async () => {
-    setSaving(true); setMessage('')
+    setSaving(true)
+    setMessage('')
     try {
-      const next = await window.yakusu.invoke(channels.settings, { settings: draft, keys: { ...(groq ? { groq } : {}), ...(openai ? { openai } : {}) } })
-      onSave(next); setGroq(''); setOpenai(''); setMessage('保存しました')
-    } catch { setMessage('保存できませんでした。もう一度お試しください') }
-    finally { setSaving(false) }
+      const next = await window.yakusu.invoke(channels.settings, {
+        settings: draft,
+        keys: { ...(groq ? { groq } : {}), ...(openai ? { openai } : {}) },
+      })
+      onSave(next)
+      setGroq('')
+      setOpenai('')
+      setMessage('保存しました')
+    } finally {
+      setSaving(false)
+    }
   }
   return (
     <div className="settings-backdrop" onClick={onClose}>
-      <aside className="settings-panel" aria-label="設定" onClick={event => event.stopPropagation()}>
+      <aside
+        className="settings-panel"
+        aria-label="設定"
+        onClick={(event) => event.stopPropagation()}
+      >
         <div className="settings-header">
           <h1>設定</h1>
-          <button className="header-icon-btn" title="設定を閉じる" aria-label="設定を閉じる" onClick={onClose}>
+          <button
+            className="header-icon-btn"
+            title="設定を閉じる"
+            aria-label="設定を閉じる"
+            onClick={onClose}
+          >
             <Icon name="close" size={16} />
           </button>
         </div>
@@ -443,8 +718,12 @@ function SettingsPanel({ snapshot, onClose, onSave }: { snapshot: AppSnapshot; o
           {(['yourLanguage', 'translationLanguage'] as const).map((key, index) => (
             <label className="setting-row" key={key}>
               {index === 0 ? 'あなたの言語' : '翻訳言語'}
-              <select value={draft[key]} onChange={event => change(key, event.target.value)}>
-                {languages.map(code => <option key={code} value={code}>{languageName(code)}</option>)}
+              <select value={draft[key]} onChange={(event) => change(key, event.target.value)}>
+                {languages.map((code) => (
+                  <option key={code} value={code}>
+                    {languageName(code)}
+                  </option>
+                ))}
               </select>
             </label>
           ))}
@@ -457,14 +736,18 @@ function SettingsPanel({ snapshot, onClose, onSave }: { snapshot: AppSnapshot; o
                 <button
                   className={`shortcut-btn ${recording === key ? 'recording' : ''}`}
                   onClick={() => setRecording(key)}
-                  onKeyDown={event => record(event, key)}
+                  onKeyDown={(event) => record(event, key)}
                 >
                   {recording === key ? 'キーを押してください' : draft.shortcuts[key]}
                 </button>
               </label>
               <small className={snapshot.shortcuts[key].registered ? 'muted' : 'warning'}>
-                {snapshot.shortcuts[key].registered ? '登録済み' : '登録できません。ほかのアプリと重なっていないか確認してください'}
-                {snapshot.shortcuts[key].accelerator !== draft.shortcuts[key] ? `　今回の起動: ${snapshot.shortcuts[key].accelerator}` : ''}
+                {snapshot.shortcuts[key].registered
+                  ? '登録済み'
+                  : '登録できません。ほかのアプリと重なっていないか確認してください'}
+                {snapshot.shortcuts[key].accelerator !== draft.shortcuts[key]
+                  ? `　今回の起動: ${snapshot.shortcuts[key].accelerator}`
+                  : ''}
               </small>
             </div>
           ))}
@@ -472,19 +755,28 @@ function SettingsPanel({ snapshot, onClose, onSave }: { snapshot: AppSnapshot; o
           <h2>使いかた</h2>
           <label className="setting-row">
             Enterで送信
-            <input type="checkbox" checked={draft.sendKey === 'enter'} onChange={event => change('sendKey', event.target.checked ? 'enter' : 'mod-enter')} />
+            <input
+              type="checkbox"
+              checked={draft.sendKey === 'enter'}
+              onChange={(event) => change('sendKey', event.target.checked ? 'enter' : 'mod-enter')}
+            />
           </label>
           <label className="setting-row">
             ログイン時に起動
-            <input type="checkbox" checked={draft.launchAtLogin} onChange={event => change('launchAtLogin', event.target.checked)} />
+            <input
+              type="checkbox"
+              checked={draft.launchAtLogin}
+              onChange={(event) => change('launchAtLogin', event.target.checked)}
+            />
           </label>
           <label className="setting-row">
             外観
             <select
               value={draft.appearance}
-              onChange={event => {
+              onChange={(event) => {
                 const value = event.target.value
-                if (value === 'system' || value === 'light' || value === 'dark') change('appearance', value)
+                if (value === 'system' || value === 'light' || value === 'dark')
+                  change('appearance', value)
               }}
             >
               <option value="system">システム</option>
@@ -494,14 +786,28 @@ function SettingsPanel({ snapshot, onClose, onSave }: { snapshot: AppSnapshot; o
           </label>
 
           <h2>APIキー</h2>
-          <p className="muted small">キーはMacの暗号化機能で保存します。文章は翻訳先のプロバイダへ直接送ります。</p>
+          <p className="muted small">
+            キーはMacの暗号化機能で保存します。文章は翻訳先のプロバイダへ直接送ります。
+          </p>
           <label className="key-field">
             Groq <span>{snapshot.settings.keys.groq ? '設定済み' : '未設定'}</span>
-            <input type="password" autoComplete="off" value={groq} onChange={event => setGroq(event.target.value)} placeholder="新しいキーを入力" />
+            <input
+              type="password"
+              autoComplete="off"
+              value={groq}
+              onChange={(event) => setGroq(event.target.value)}
+              placeholder="新しいキーを入力"
+            />
           </label>
           <label className="key-field">
             OpenAI <span>{snapshot.settings.keys.openai ? '設定済み' : '未設定'}</span>
-            <input type="password" autoComplete="off" value={openai} onChange={event => setOpenai(event.target.value)} placeholder="予備のキーを入力" />
+            <input
+              type="password"
+              autoComplete="off"
+              value={openai}
+              onChange={(event) => setOpenai(event.target.value)}
+              placeholder="予備のキーを入力"
+            />
           </label>
 
           <h2>選択した文章を使う</h2>
@@ -509,15 +815,29 @@ function SettingsPanel({ snapshot, onClose, onSave }: { snapshot: AppSnapshot; o
             {snapshot.permissions.accessibility && snapshot.permissions.postEvent
               ? 'アクセシビリティの権限は有効です。'
               : 'システム設定の「デバイスの制御とデータへのアクセス」でYakusuを許可してください。'}
-            <br />この権限は、翻訳する文章のコピーにだけ使います。
+            <br />
+            この権限は、翻訳する文章のコピーにだけ使います。
           </p>
-          <button className="secondary-button" onClick={() => { void window.yakusu.invoke(channels.permissions, undefined) }}>
+          <button
+            className="secondary-button"
+            onClick={() => {
+              void window.yakusu
+                .invoke(channels.permissions, undefined)
+                .catch(() => setMessage('システム設定を開けませんでした'))
+            }}
+          >
             システム設定をひらく
           </button>
         </div>
         <footer className="settings-footer">
           <span role="status">{message}</span>
-          <button className="primary-button" onClick={() => { void save() }} disabled={saving}>
+          <button
+            className="primary-button"
+            onClick={() => {
+              void save().catch(() => setMessage('保存できませんでした。もう一度お試しください'))
+            }}
+            disabled={saving}
+          >
             {saving ? '保存中…' : '保存する'}
           </button>
         </footer>

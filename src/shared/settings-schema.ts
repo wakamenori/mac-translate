@@ -9,7 +9,7 @@ export const settingsSchema = z.object({
   sendKey: z.enum(['mod-enter', 'enter']),
   launchAtLogin: z.boolean(),
   appearance: z.enum(['system', 'light', 'dark']),
-  keys: z.object({ groq: z.boolean(), openai: z.boolean() })
+  keys: z.object({ groq: z.boolean(), openai: z.boolean() }),
 })
 export function loadSettings(value: unknown): Settings {
   const result = settingsSchema.safeParse(value)
@@ -17,5 +17,8 @@ export function loadSettings(value: unknown): Settings {
 }
 export const settingsUpdateSchema = z.object({
   settings: settingsSchema,
-  keys: z.object({ groq: z.string().max(1024).optional(), openai: z.string().max(1024).optional() })
+  keys: z.object({
+    groq: z.string().max(1024).optional(),
+    openai: z.string().max(1024).optional(),
+  }),
 })
