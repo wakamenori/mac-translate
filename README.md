@@ -48,13 +48,13 @@ open dist/mac-arm64/Yakusu.app
 
 `~/Library/Application Support/Yakusu/`に保存します。
 
-| ファイル | 内容 |
-| --- | --- |
-| `settings.json` | 言語、キー操作、外観など。APIキーは含まない |
+| ファイル        | 内容                                                                            |
+| --------------- | ------------------------------------------------------------------------------- |
+| `settings.json` | 言語、キー操作、外観など。APIキーは含まない                                     |
 | `keys.enc.json` | Electronの非同期safeStorageで暗号化したAPIキー。暗号鍵はmacOSキーチェーンで管理 |
-| `window.json` | 最後に隠したとき・終了したときの位置と大きさ |
-| `app.log` | ショートカット登録失敗などの短い診断コード |
-| `trace.jsonl` | `YAKUSU_TRACE=1`で起動した場合の翻訳時間 |
+| `window.json`   | 最後に隠したとき・終了したときの位置と大きさ                                    |
+| `app.log`       | ショートカット登録失敗などの短い診断コード                                      |
+| `trace.jsonl`   | `YAKUSU_TRACE=1`で起動した場合の翻訳時間                                        |
 
 トレースは1セッション1行です。`times`はショートカット処理または送信処理の開始からのmsで、`captureStart`、`captureEnd`、`windowShown`、`requestSent`、`responseHeaders`、`firstToken`、`done`を記録します。該当しない段階の項目はありません。モデル、文字数、結果コードも記録します。原文、訳文、APIキーは記録しません。`firstToken`はモデルのヘッダーを含む最初の本文トークンで、最初に表示された訳文の時刻とは異なります。
 

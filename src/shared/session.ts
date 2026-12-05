@@ -25,20 +25,50 @@ export type SessionAction =
   | { kind: 'abort'; generation: number }
   | StreamEvent
 export const initialSession: TranslationSession = { kind: 'idle', generation: 0 }
-export function sessionReducer(state: TranslationSession, event: SessionAction): TranslationSession {
+export function sessionReducer(
+  state: TranslationSession,
+  event: SessionAction,
+): TranslationSession {
   if (event.generation < state.generation) return state
   if (event.kind === 'capture') return { kind: 'capturing', generation: event.generation }
-  if (event.kind === 'input') return { kind: 'requesting', generation: event.generation, source: event.source, truncated: event.truncated, raw: '', meta: null }
+  if (event.kind === 'input')
+    return {
+      kind: 'requesting',
+      generation: event.generation,
+      source: event.source,
+      truncated: event.truncated,
+      raw: '',
+      meta: null,
+    }
   if (event.kind === 'reset') return { kind: 'idle', generation: event.generation }
-  if (event.kind === 'abort' && event.generation === state.generation && state.kind === 'capturing') return { kind: 'aborted', generation: state.generation, source: '', truncated: false, raw: '', meta: null }
+  if (event.kind === 'abort' && event.generation === state.generation && state.kind === 'capturing')
+    return {
+      kind: 'aborted',
+      generation: state.generation,
+      source: '',
+      truncated: false,
+      raw: '',
+      meta: null,
+    }
   if (event.generation !== state.generation || !('raw' in state)) return state
   if (state.kind === 'aborted' || state.kind === 'error' || state.kind === 'done') return state
   switch (event.kind) {
-    case 'meta': return { ...state, meta: event.meta }
-    case 'text': return { ...state, kind: 'streaming', raw: state.raw + event.text }
-    case 'done': return { ...state, kind: 'done' }
-    case 'error': return { ...state, kind: 'error', message: event.message, retryable: event.retryable, missingKeys: event.missingKeys }
-    case 'abort': return { ...state, kind: 'aborted' }
+    case 'meta':
+      return { ...state, meta: event.meta }
+    case 'text':
+      return { ...state, kind: 'streaming', raw: state.raw + event.text }
+    case 'done':
+      return { ...state, kind: 'done' }
+    case 'error':
+      return {
+        ...state,
+        kind: 'error',
+        message: event.message,
+        retryable: event.retryable,
+        missingKeys: event.missingKeys,
+      }
+    case 'abort':
+      return { ...state, kind: 'aborted' }
   }
 }
 export type KeyPhrase = z.infer<typeof keyPhraseSchema>

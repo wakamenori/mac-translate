@@ -4,5 +4,5 @@ import tailwind from '@tailwindcss/vite'
 export default defineConfig({
   main: { plugins: [externalizeDepsPlugin()] },
   preload: { plugins: [externalizeDepsPlugin()] },
-  renderer: { plugins: [react(), tailwind()], build: { minify: true } }
+  renderer: { plugins: [react(), tailwind()], build: { minify: true } },
 })

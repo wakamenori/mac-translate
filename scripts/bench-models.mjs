@@ -16,17 +16,50 @@ const INPUTS = [
   'We shipped the fix on Friday, but a handful of users are still seeing stale data because of an aggressive cache on the CDN. If you squint at the latency graph, you can see the exact moment the new region came online.',
 ]
 
-const GROQ = { url: 'https://api.groq.com/openai/v1/chat/completions', key: process.env.GROQ_API_KEY, gapMs: 2500 }
-const OPENAI = { url: 'https://api.openai.com/v1/chat/completions', key: process.env.OPENAI_API_KEY, gapMs: 300 }
+const GROQ = {
+  url: 'https://api.groq.com/openai/v1/chat/completions',
+  key: process.env.GROQ_API_KEY,
+  gapMs: 2500,
+}
+const OPENAI = {
+  url: 'https://api.openai.com/v1/chat/completions',
+  key: process.env.OPENAI_API_KEY,
+  gapMs: 300,
+}
 
 const MODELS = [
-  { id: 'groq:openai/gpt-oss-20b', p: GROQ, model: 'openai/gpt-oss-20b', extra: { reasoning_effort: 'low', include_reasoning: false } },
-  { id: 'groq:openai/gpt-oss-120b', p: GROQ, model: 'openai/gpt-oss-120b', extra: { reasoning_effort: 'low', include_reasoning: false } },
-  { id: 'groq:qwen/qwen3.8-27b', p: GROQ, model: 'qwen/qwen3.8-27b', extra: { reasoning_effort: 'none' } },
+  {
+    id: 'groq:openai/gpt-oss-20b',
+    p: GROQ,
+    model: 'openai/gpt-oss-20b',
+    extra: { reasoning_effort: 'low', include_reasoning: false },
+  },
+  {
+    id: 'groq:openai/gpt-oss-120b',
+    p: GROQ,
+    model: 'openai/gpt-oss-120b',
+    extra: { reasoning_effort: 'low', include_reasoning: false },
+  },
+  {
+    id: 'groq:qwen/qwen3.8-27b',
+    p: GROQ,
+    model: 'qwen/qwen3.8-27b',
+    extra: { reasoning_effort: 'none' },
+  },
   { id: 'openai:gpt-4.1-mini', p: OPENAI, model: 'gpt-4.1-mini', extra: {} },
   { id: 'openai:gpt-4o-mini', p: OPENAI, model: 'gpt-4o-mini', extra: {} },
-  { id: 'openai:gpt-5.4-nano', p: OPENAI, model: 'gpt-5.4-nano', extra: { reasoning_effort: 'none' } },
-  { id: 'openai:gpt-5.4-mini', p: OPENAI, model: 'gpt-5.4-mini', extra: { reasoning_effort: 'none' } },
+  {
+    id: 'openai:gpt-5.4-nano',
+    p: OPENAI,
+    model: 'gpt-5.4-nano',
+    extra: { reasoning_effort: 'none' },
+  },
+  {
+    id: 'openai:gpt-5.4-mini',
+    p: OPENAI,
+    model: 'gpt-5.4-mini',
+    extra: { reasoning_effort: 'none' },
+  },
   { id: 'openai:gpt-6-luna', p: OPENAI, model: 'gpt-6-luna', extra: { reasoning_effort: 'none' } },
 ].filter((m) => !FILTER || m.id.includes(FILTER))
 
@@ -38,7 +71,10 @@ async function call(m, input) {
     body: JSON.stringify({
       model: m.model,
       stream: true,
-      messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: input }],
+      messages: [
+        { role: 'system', content: SYSTEM },
+        { role: 'user', content: input },
+      ],
       ...m.extra,
     }),
   })
@@ -82,7 +118,9 @@ for (let run = 0; run < RUNS; run++) {
       } else {
         rows[m.id].push(r)
         samples[`${m.id}#${i}`] = r.text
-        console.log(`${m.id}\tinput${i}\tttft=${r.ttft.toFixed(0)}\ttotal=${r.total.toFixed(0)}\tchars=${r.chars}`)
+        console.log(
+          `${m.id}\tinput${i}\tttft=${r.ttft.toFixed(0)}\ttotal=${r.total.toFixed(0)}\tchars=${r.chars}`,
+        )
       }
       await sleep(m.p.gapMs)
     }
@@ -92,9 +130,15 @@ for (let run = 0; run < RUNS; run++) {
 console.log('\nmodel\tok\terrors\tttft_med\tttft_range\ttotal_med\ttotal_range\tchars_per_s_med')
 for (const m of MODELS) {
   const r = rows[m.id]
-  if (!r.length) { console.log(`${m.id}\t0\t${errors[m.id]}`); continue }
-  const ttft = r.map((x) => x.ttft), total = r.map((x) => x.total)
-  const cps = r.map((x) => x.chars / Math.max(1, x.total - x.ttft) * 1000)
-  console.log(`${m.id}\t${r.length}\t${errors[m.id]}\t${median(ttft).toFixed(0)}\t${Math.min(...ttft).toFixed(0)}-${Math.max(...ttft).toFixed(0)}\t${median(total).toFixed(0)}\t${Math.min(...total).toFixed(0)}-${Math.max(...total).toFixed(0)}\t${median(cps).toFixed(0)}`)
+  if (!r.length) {
+    console.log(`${m.id}\t0\t${errors[m.id]}`)
+    continue
+  }
+  const ttft = r.map((x) => x.ttft),
+    total = r.map((x) => x.total)
+  const cps = r.map((x) => (x.chars / Math.max(1, x.total - x.ttft)) * 1000)
+  console.log(
+    `${m.id}\t${r.length}\t${errors[m.id]}\t${median(ttft).toFixed(0)}\t${Math.min(...ttft).toFixed(0)}-${Math.max(...ttft).toFixed(0)}\t${median(total).toFixed(0)}\t${Math.min(...total).toFixed(0)}-${Math.max(...total).toFixed(0)}\t${median(cps).toFixed(0)}`,
+  )
 }
 if (process.env.SHOW) for (const [k, v] of Object.entries(samples)) console.log(`\n--- ${k}\n${v}`)
