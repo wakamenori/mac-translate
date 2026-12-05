@@ -1,20 +1,85 @@
-// Drives the built app's renderer against the real providers and reports timings.
-// Run with: env -u ELECTRON_RUN_AS_NODE node --env-file=.env node_modules/electron/cli.js scripts/live-check.cjs [rounds=2]
-// Needs GROQ_API_KEY (and optionally OPENAI_API_KEY). Uses a temporary profile.
-const { app } = require('electron')
-const { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } = require('node:fs')
+// Run after building with npm run live-check [-- rounds].
+const {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  rmSync,
+} = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join, resolve } = require('node:path')
+
+function launch(entry, args, options) {
+  const { spawn } = require('node:child_process')
+  const profile = mkdtempSync(join(tmpdir(), 'yakusu-live-'))
+  const cleanup = () => rmSync(profile, { recursive: true, force: true })
+  try {
+    const child = spawn(require('electron'), [entry, profile, ...args], options)
+    // Chromium can still write to the profile after the Electron exit event.
+    child.once('close', cleanup)
+    return child
+  } catch (error) {
+    cleanup()
+    throw error
+  }
+}
+
+if (!process.versions.electron) {
+  module.exports = launch
+  if (require.main === module) {
+    if (!existsSync(resolve(__dirname, '../out/main/index.js'))) {
+      console.error('Yakusu is not built. Run npm run build before npm run live-check.')
+      process.exitCode = 1
+      return
+    }
+    const child = launch(__filename, process.argv.slice(2), { stdio: 'inherit' })
+    let interruptedExitCode
+    let shutdownTimer
+    const interrupt = (code) => {
+      if (interruptedExitCode !== undefined) {
+        child.kill('SIGKILL')
+        return
+      }
+      interruptedExitCode = code
+      child.kill('SIGTERM')
+      shutdownTimer = setTimeout(() => child.kill('SIGKILL'), 1000)
+    }
+    process.on('SIGINT', () => interrupt(130))
+    process.on('SIGTERM', () => interrupt(143))
+    child.on('error', (error) => console.error(`Could not launch Electron: ${error.message}`))
+    child.on('close', (code) => {
+      clearTimeout(shutdownTimer)
+      process.exitCode = interruptedExitCode ?? code ?? 1
+    })
+  }
+  return
+}
+
+const { app, globalShortcut } = require('electron')
+const profile = process.argv[2]
+const rounds = Number(process.argv[3] ?? 2)
+if (!profile || process.argv.length > 4 || !Number.isSafeInteger(rounds) || rounds < 1) {
+  console.error('Usage: npm run live-check [-- positive-integer-rounds]')
+  app.exit(1)
+  return
+}
+
 const root = resolve(__dirname, '..')
-const profile = mkdtempSync(join(tmpdir(), 'yakusu-live-'))
-const outDir = join(root, '.measure', 'live')
-mkdirSync(outDir, { recursive: true })
+const reports = join(root, '.measure', 'live')
+mkdirSync(reports, { recursive: true })
+const outDir = mkdtempSync(join(reports, 'run-'))
 app.setPath('userData', profile)
+app.setPath('sessionData', profile)
 app.getAppPath = () => root
-process.env.YAKUSU_SHORTCUT = 'Command+Alt+Shift+Y'
+// Keep the probe's settings isolated from macOS login items and shortcuts.
+app.getLoginItemSettings = () => ({ openAtLogin: false, wasOpenedAtLogin: false })
+app.setLoginItemSettings = () => {}
+globalShortcut.register = () => false
+process.argv.push('--autostart')
 process.env.YAKUSU_TRACE = '1'
 delete process.env.ELECTRON_RENDERER_URL
-const rounds = Number(process.argv.at(-1)) || 2
+
 const INPUTS = [
   [
     'en-sentence',
@@ -31,105 +96,246 @@ const INPUTS = [
   ],
   ['ja-short', 'お疲れさまです。'],
 ]
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const median = (a) => [...a].sort((x, y) => x - y)[Math.floor(a.length / 2)]
-const timeout = setTimeout(() => {
-  console.error('live check timed out')
-  app.exit(1)
-}, 240000)
-app.once('browser-window-created', (_e, win) => {
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const translationTimeout = 20000
+const renderTimeout = 1000
+const keyPhraseTimeout = 10000
+
+async function withTimeout(promise, ms, message) {
+  let timer
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), ms)
+    })
+    return await Promise.race([promise, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// Serialized and executed in the renderer so firstVisible uses the renderer clock.
+async function checkCase({
+  input,
+  needsKeyPhrase,
+  translationTimeout,
+  renderTimeout,
+  keyPhraseTimeout,
+}) {
+  const get = () => window.yakusu.getTranslationDisplay()
+  const previous = await get()
+  const previousTranslation = document.querySelector('.translation')
+  const translation = () => {
+    const node = document.querySelector('.translation')
+    return node === previousTranslation ? null : (node?.textContent ?? null)
+  }
+  const waitUntil = async (deadline, check) => {
+    while (performance.now() < deadline) {
+      if (await check()) return performance.now() < deadline
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    return false
+  }
+
+  let firstVisible = null
+  let session
+  let keyPhrase
+  let failure = null
+  const started = performance.now()
+  const observer = new MutationObserver(() => {
+    if (firstVisible === null && translation()?.trim()) firstVisible = performance.now() - started
+  })
+  observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+
+  const readCase = async () => {
+    const state = await get()
+    if (state.generation <= previous.generation || state.source !== input) return
+    session = state
+    keyPhrase = state.dictionary
+  }
+
+  try {
+    await window.yakusu.startTranslation(input)
+    const terminal = await waitUntil(started + translationTimeout, async () => {
+      await readCase()
+      return ['done', 'error', 'aborted'].includes(session?.kind)
+    })
+
+    if (!terminal)
+      failure = `translation timed out after ${translationTimeout} ms (state=${session?.kind ?? 'pending'})`
+    else if (session.kind === 'error') failure = `translation error: ${session.message}`
+    else if (session.kind === 'aborted') failure = 'translation aborted'
+    else {
+      const phraseDeadline = performance.now() + keyPhraseTimeout
+      const rendered = await waitUntil(
+        performance.now() + renderTimeout,
+        () =>
+          translation() !== null &&
+          document.querySelector('.canvas')?.getAttribute('aria-busy') === 'false',
+      )
+      if (!rendered) failure = `translation render timed out after ${renderTimeout} ms`
+      else if (!translation().trim()) failure = 'empty translation'
+
+      if (!failure && needsKeyPhrase && keyPhrase?.kind === 'loading') {
+        const settled = await waitUntil(phraseDeadline, async () => {
+          await readCase()
+          return keyPhrase?.kind !== 'loading'
+        })
+        if (!settled) failure = `key phrase timed out after ${keyPhraseTimeout} ms`
+      }
+      if (!failure && needsKeyPhrase && keyPhrase?.kind !== 'ready') {
+        failure =
+          keyPhrase?.kind === 'failed'
+            ? `key phrase error: ${keyPhrase.message}`
+            : 'missing key phrase'
+      }
+    }
+  } finally {
+    observer.disconnect()
+  }
+
+  return {
+    failure,
+    firstVisible,
+    keyPhrase,
+    generation: session?.generation,
+    kind: session?.kind ?? 'pending',
+    model: session?.meta?.model,
+    fallback: session?.meta?.fallback,
+    output: session?.output,
+    error: session?.message,
+    dom: {
+      direction: document.querySelector('.direction-bar')?.textContent ?? null,
+      status: document.querySelector('.footer-status')?.textContent ?? null,
+      translation: translation(),
+      bullets: [...document.querySelectorAll('.explanation li')].map((li) => li.textContent),
+      keyPhrase: document.querySelector('.dict-section')?.textContent ?? null,
+    },
+  }
+}
+
+function reportTimings(rows) {
+  let trace = []
+  try {
+    trace = readFileSync(join(profile, 'trace.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+    writeFileSync(join(outDir, 'trace.json'), JSON.stringify(trace, null, 2))
+  } catch (error) {
+    console.warn(`Timing trace unavailable: ${error.message}`)
+  }
+
+  const done = trace.filter((row) => row.result === 'done')
+  const summary = (label, values) => {
+    const sorted = values.filter(Number.isFinite).sort((a, b) => a - b)
+    if (sorted.length === 0) return console.log(`${label}: unavailable`)
+    const median = sorted[Math.floor(sorted.length / 2)]
+    console.log(
+      `${label}: ${median.toFixed(0)} ms median (${sorted[0].toFixed(0)}-${sorted.at(-1).toFixed(0)} ms, n=${sorted.length})`,
+    )
+  }
+  summary(
+    'Request sent after start',
+    done.map((row) => row.times.requestSent),
+  )
+  summary(
+    'First token after request',
+    done.map((row) => row.times.firstToken - row.times.requestSent),
+  )
+  summary(
+    'Translation done after request',
+    done.map((row) => row.times.done - row.times.requestSent),
+  )
+  summary(
+    'First visible translation after send (renderer clock)',
+    rows.map((row) => row.firstVisible),
+  )
+}
+
+const rows = []
+function finish(error) {
+  if (error) console.error(error.message)
+  try {
+    writeFileSync(join(outDir, 'rows.json'), JSON.stringify(rows, null, 2))
+    reportTimings(rows)
+  } catch (reportError) {
+    console.warn(`Could not write diagnostics: ${reportError.message}`)
+  }
+  const failed = rows.filter((row) => row.failure).length
+  console.log(
+    `Passed ${rows.length - failed}/${rounds * INPUTS.length}, failed ${failed}. Reports: ${outDir}`,
+  )
+  app.exit(error || failed || rows.length !== rounds * INPUTS.length ? 1 : 0)
+}
+
+const startupTimer = setTimeout(
+  () => finish(new Error('Renderer startup timed out after 15000 ms')),
+  15000,
+)
+app.once('browser-window-created', (_event, win) => {
+  win.webContents.setBackgroundThrottling(false)
   win.webContents.once('did-finish-load', async () => {
-    const evaluate = (x) => win.webContents.executeJavaScript(x)
-    const get = () => evaluate('window.yakusu.getTranslationDisplay()')
-    const rows = []
+    const evaluate = (expression) => win.webContents.executeJavaScript(expression)
     try {
       while (!(await evaluate('!!document.querySelector("textarea")'))) await sleep(20)
-      win.show()
-      await sleep(1500)
-      for (let round = 0; round < rounds; round++) {
-        for (const [name, text] of INPUTS) {
-          const timing = await evaluate(`new Promise(resolve => {
-            const prev = document.querySelector('.translation')?.textContent ?? ''
-            const t0 = performance.now()
-            const tick = () => {
-              const now = document.querySelector('.translation')?.textContent ?? ''
-              if (now.trim().length > 0 && now !== prev) return resolve({ firstVisible: performance.now() - t0 })
-              if (performance.now() - t0 > 20000) return resolve({ firstVisible: null })
-              setTimeout(tick, 4)
-            }
-            void window.yakusu.startTranslation(${JSON.stringify(text)})
-            tick()
-          })`)
-          const t1 = Date.now()
-          let state
-          for (;;) {
-            state = await get()
-            if (['done', 'error', 'aborted', 'capture-aborted'].includes(state.kind)) break
-            if (Date.now() - t1 > 20000) break
-            await sleep(10)
+      win.showInactive()
+      clearTimeout(startupTimer)
+      for (let round = 1; round <= rounds; round++) {
+        for (const [name, input] of INPUTS) {
+          const label = `round=${round} case=${name}`
+          const args = {
+            input,
+            needsKeyPhrase: name === 'word',
+            translationTimeout,
+            renderTimeout,
+            keyPhraseTimeout,
           }
-          if (name === 'word')
-            for (let i = 0; i < 500 && (await get()).dictionary?.kind === 'loading'; i++)
-              await sleep(20)
-          state = await get()
-          await sleep(350)
-          const dom = await evaluate(
-            `({direction: document.querySelector('.direction')?.textContent ?? null, status: document.querySelector('.status')?.textContent ?? null, translation: document.querySelector('.translation')?.textContent ?? null, bullets: [...document.querySelectorAll('.explanation li')].map(li => li.textContent), keyPhrase: document.querySelector('.phrase-card')?.textContent ?? null})`,
-          )
-          if (round === 0)
-            writeFileSync(
-              join(outDir, `${name}.png`),
-              (await win.webContents.capturePage()).toPNG(),
+          const caseTimeout = translationTimeout + renderTimeout + keyPhraseTimeout + 4000
+          let result
+          try {
+            result = await withTimeout(
+              evaluate(`(${checkCase})(${JSON.stringify(args)})`),
+              caseTimeout,
+              `renderer timed out after ${caseTimeout} ms`,
             )
-          rows.push({
-            round,
-            name,
-            kind: state.kind,
-            model: state.meta?.model,
-            fallback: state.meta?.fallback,
-            firstVisible: timing.firstVisible,
-            output: state.output,
-            error: state.message,
-            dom,
-            keyPhrase: state.dictionary,
-          })
-          console.log(
-            `${round}\t${name}\t${state.kind}\tfirstVisible=${timing.firstVisible?.toFixed(0)}\tmodel=${state.meta?.model}\tbullets=${dom.bullets.length}`,
-          )
+          } catch (error) {
+            rows.push({ round, name, failure: error.message })
+            throw new Error(`${label} FAIL ${error.message}`)
+          }
+          rows.push({ round, name, ...result })
+          if (result.failure) {
+            console.error(`${label} FAIL ${result.failure}`)
+            if (result.generation !== undefined)
+              await withTimeout(
+                evaluate(`window.yakusu.abortTranslation(${result.generation})`),
+                5000,
+                `${label} timed out aborting translation`,
+              )
+          } else {
+            console.log(
+              `${label} PASS firstVisible=${result.firstVisible?.toFixed(0) ?? 'unavailable'} model=${result.model}`,
+            )
+          }
+          if (round === 1) {
+            try {
+              const screenshot = await withTimeout(
+                win.webContents.capturePage(),
+                5000,
+                'capture timed out',
+              )
+              writeFileSync(join(outDir, `${name}.png`), screenshot.toPNG())
+            } catch (error) {
+              console.warn(`${label} screenshot unavailable: ${error.message}`)
+            }
+          }
           await sleep(2500)
         }
       }
-      await sleep(500)
-      const trace = readFileSync(join(profile, 'trace.jsonl'), 'utf8')
-        .trim()
-        .split('\n')
-        .map((l) => JSON.parse(l))
-      writeFileSync(join(outDir, 'rows.json'), JSON.stringify(rows, null, 2))
-      writeFileSync(join(outDir, 'trace.json'), JSON.stringify(trace, null, 2))
-      const ok = trace.filter((t) => t.result === 'done' && t.times.firstToken != null)
-      const stat = (k) => {
-        const v = ok.map((t) => t.times[k] - (t.times.requestSent ?? 0))
-        return `${median(v).toFixed(0)} (${Math.min(...v).toFixed(0)}-${Math.max(...v).toFixed(0)})`
-      }
-      console.log(
-        `\nsessions=${trace.length} done=${ok.length} errors=${rows.filter((r) => r.kind !== 'done').length}`,
-      )
-      console.log(
-        `requestSent after start: ${median(ok.map((t) => t.times.requestSent)).toFixed(0)} ms median`,
-      )
-      console.log(`first token after request: ${stat('firstToken')} ms`)
-      console.log(`done after request: ${stat('done')} ms`)
-      const fv = rows.filter((r) => r.firstVisible != null).map((r) => r.firstVisible)
-      console.log(
-        `first visible translation after send (renderer clock): ${median(fv).toFixed(0)} (${Math.min(...fv).toFixed(0)}-${Math.max(...fv).toFixed(0)}) ms, n=${fv.length}`,
-      )
-      clearTimeout(timeout)
-      rmSync(profile, { recursive: true, force: true })
-      app.exit(0)
+      finish()
     } catch (error) {
-      console.error(error)
-      clearTimeout(timeout)
-      app.exit(1)
+      clearTimeout(startupTimer)
+      finish(error)
     }
   })
 })
