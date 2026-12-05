@@ -10,18 +10,44 @@ let copiedText = ''
 clipboard.writeText = (text) => {
   copiedText = text
 }
-const { existsSync, mkdtempSync, readFileSync, rmSync } = require('node:fs')
+const fs = require('node:fs')
+const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = fs
 const { tmpdir } = require('node:os')
 const { join, resolve } = require('node:path')
 const assert = require('node:assert/strict')
 const root = resolve(__dirname, '..')
 const profile = mkdtempSync(join(tmpdir(), 'yakusu-smoke-'))
+const snapshotPath = join(profile, 'settings.snapshot.json')
 app.setPath('userData', profile)
+app.setPath('sessionData', profile)
+const rename = fs.renameSync
+let failSettingsRename = false
+fs.renameSync = (from, to) => {
+  if (failSettingsRename && to === snapshotPath) throw new Error('fake-private-save-error')
+  rename(from, to)
+}
+const loginAttempts = []
+app.getLoginItemSettings = () => ({
+  openAtLogin: false,
+  wasOpenedAtLogin: false,
+  status: 'not-registered',
+})
+app.setLoginItemSettings = ({ openAtLogin }) => {
+  loginAttempts.push({
+    requested: openAtLogin,
+    onDisk: JSON.parse(readFileSync(snapshotPath, 'utf8')).settings.launchAtLogin,
+  })
+  throw new Error('fake-private-login-error')
+}
+writeFileSync(
+  join(profile, 'settings.json'),
+  JSON.stringify({ shortcuts: { open: 'Command+Alt+Shift+F10' } }),
+)
 app.getAppPath = () => root
 app.commandLine.appendSwitch('disable-background-networking')
 process.env.GROQ_API_KEY = 'smoke-fake-groq'
 process.env.OPENAI_API_KEY = 'smoke-fake-openai'
-process.env.YAKUSU_SHORTCUT = 'Command+Alt+Shift+Y'
+process.env.YAKUSU_SHORTCUT = 'Command+Alt+Shift+F9'
 process.env.YAKUSU_TRACE = '1'
 delete process.env.ELECTRON_RENDERER_URL
 // Keep the smoke independent of the desktop's shortcuts, login items and Keychain.
@@ -32,16 +58,16 @@ globalShortcut.register = (accelerator) => {
   return true
 }
 globalShortcut.unregisterAll = () => registeredShortcuts.clear()
-app.setLoginItemSettings = () => assert.fail('Unexpected login item change')
+const keyToStore = 'smoke-key-to-store'
 const fakeCiphertext = Buffer.from('fake-ciphertext')
 safeStorage.isAsyncEncryptionAvailable = async () => true
 safeStorage.encryptStringAsync = async (text) => {
-  assert.equal(text, 'smoke-key-to-store')
+  assert.equal(text, keyToStore)
   return fakeCiphertext
 }
 safeStorage.decryptStringAsync = async (ciphertext) => {
   assert.deepEqual(ciphertext, fakeCiphertext)
-  return { result: 'smoke-key-to-store', shouldReEncrypt: false }
+  return { result: keyToStore, shouldReEncrypt: false }
 }
 const calls = []
 const unexpectedRequests = []
@@ -165,16 +191,37 @@ app.once('browser-window-created', (_event, win) => {
       await evaluate('window.yakusu.invoke("translation:start","new sentence.")')
       await waitUntil(async () => (await get()).session.kind === 'done')
       assert.ok(!(await get()).session.raw.includes('stale'))
-      const snapshot = await get()
-      await evaluate(
-        `window.yakusu.invoke("settings:save",${JSON.stringify({ settings: { ...snapshot.settings, appearance: 'light' }, keys: { groq: 'smoke-key-to-store' } })})`,
-      )
-      assert.deepEqual(JSON.parse(readFileSync(join(profile, 'keys.enc.json'), 'utf8')), {
+      const committed = readFileSync(snapshotPath, 'utf8')
+      const update = `window.yakusu.invoke("settings:save",${JSON.stringify({ settings: { appearance: 'light', launchAtLogin: true }, keys: { groq: keyToStore } })})`
+      failSettingsRename = true
+      const rejected = await evaluate(update + '.then(() => "", error => error.message)')
+      failSettingsRename = false
+      assert.ok(rejected.includes('設定を保存できませんでした'))
+      assert.ok(!rejected.includes('fake-private-save-error'))
+      assert.equal(readFileSync(snapshotPath, 'utf8'), committed)
+      assert.equal((await get()).settings.launchAtLogin, false)
+      assert.deepEqual(loginAttempts, [])
+
+      const saved = await evaluate(update)
+      assert.equal(saved.settings.launchAtLogin, true)
+      assert.equal(saved.loginItemPending, true)
+      assert.ok(!JSON.stringify(saved).includes(keyToStore))
+      const persisted = readFileSync(snapshotPath, 'utf8')
+      assert.ok(!persisted.includes(keyToStore))
+      assert.deepEqual(JSON.parse(persisted).encryptedKeys, {
         groq: fakeCiphertext.toString('base64'),
       })
+      assert.deepEqual(loginAttempts, [{ requested: true, onDisk: true }])
       await waitUntil(() => evaluate('document.documentElement.dataset.appearance === "light"'))
+      await evaluate('document.querySelector("button[aria-label=設定]").click(); true')
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelector(".settings-panel")?.textContent.includes("次回の起動時に再試行します")',
+        ),
+      )
+      await evaluate('document.querySelector("button[aria-label=設定を閉じる]").click(); true')
       await evaluate(
-        `window.yakusu.invoke("settings:save",${JSON.stringify({ settings: { ...snapshot.settings, shortcuts: { ...snapshot.settings.shortcuts, open: process.env.YAKUSU_SHORTCUT } }, keys: {} })})`,
+        `window.yakusu.invoke("settings:save",${JSON.stringify({ settings: { shortcuts: { open: process.env.YAKUSU_SHORTCUT } }, keys: {} })})`,
       )
       assert.equal((await get()).shortcuts.open.registered, false)
       const appLog = join(profile, 'app.log')
@@ -194,7 +241,7 @@ app.once('browser-window-created', (_event, win) => {
       assert.ok(!trace.includes('確認しました'))
       assert.deepEqual(unexpectedRequests, [])
       console.log(
-        'GUI smoke passed: renderer, IPC, fallback, key phrase, links, EOF error, abort, generation, draft/caret, settings persistence, light theme, hide, trace privacy',
+        'GUI smoke passed: renderer, IPC, fallback, key phrase, links, EOF error, abort, generation, draft/caret, atomic settings save, login-item failure, light theme, hide, trace privacy',
       )
       console.log(`Mock provider POST requests: ${calls.length}. Real provider requests: 0.`)
       clearTimeout(timeout)
