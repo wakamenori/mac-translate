@@ -50,6 +50,7 @@
         }
       ],
       "identity": null,
+      "icon": "resources/icon.icns",
       "category": "public.app-category.productivity",
       "extendInfo": {
         "NSAccessibilityUsageDescription": "選択した文章をコピーして翻訳するために使います。"
