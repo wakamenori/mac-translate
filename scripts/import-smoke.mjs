@@ -22,8 +22,10 @@ delete env.OPENAI_API_KEY
 function runElectron({ profile, snapshotPath, root }) {
   const { app, clipboard, globalShortcut, safeStorage, session } = require('electron')
   const assert = require('node:assert/strict')
+  const { EventEmitter } = require('node:events')
   const { readFileSync, writeFileSync } = require('node:fs')
   const { join } = require('node:path')
+  const { PassThrough } = require('node:stream')
   app.setName('Yakusu')
   app.setPath('userData', profile)
   app.setPath('sessionData', profile)
@@ -32,6 +34,25 @@ function runElectron({ profile, snapshotPath, root }) {
   clipboard.writeText = () => assert.fail('Unexpected copy to the system clipboard')
   globalShortcut.register = () => true
   globalShortcut.unregisterAll = () => {}
+  require('node:child_process').spawn = (file) => {
+    assert.equal(file, join(root, 'resources/bin/yakusu-helper'))
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: () => child.emit('exit'),
+    })
+    child.stdin.on('data', (data) => {
+      const { id, op } = JSON.parse(data)
+      assert.ok(op === 'permissions' || op === 'detectLanguage')
+      const result =
+        op === 'permissions'
+          ? { accessibility: false, postEvent: false }
+          : { language: 'en', confidence: 1 }
+      child.stdout.write(JSON.stringify({ id, result }) + '\n')
+    })
+    return child
+  }
 
   // Use the same fixture ciphertext in each process to exercise restart without the Keychain.
   const cipherByKey = new Map([
@@ -107,9 +128,7 @@ function runElectron({ profile, snapshotPath, root }) {
     window.webContents.copy = () => assert.fail('Unexpected copy to the system clipboard')
     window.webContents.once('did-finish-load', async () => {
       try {
-        const snapshot = await window.webContents.executeJavaScript(
-          'window.yakusu.invoke("app:get")',
-        )
+        const snapshot = await window.webContents.executeJavaScript('window.yakusu.getApp()')
         const encrypted = JSON.parse(readFileSync(snapshotPath, 'utf8')).encryptedKeys
         const verifyKey = async (provider, expected) => {
           const decrypted = await safeStorage.decryptStringAsync(
@@ -135,7 +154,7 @@ function runElectron({ profile, snapshotPath, root }) {
 const run = (...args) =>
   spawnSync(electron, [wrapper, ...args], { env, encoding: 'utf8', timeout: 15000 })
 async function withGUI(args, inspect) {
-  // Fixture output arrives only after the built renderer can invoke app:get.
+  // Fixture output arrives only after the built renderer can read the app snapshot.
   const child = spawn(electron, [wrapper, '--autostart', ...args], {
     env,
     stdio: ['pipe', 'pipe', 'inherit'],
