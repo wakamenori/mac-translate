@@ -1,5 +1,12 @@
 // Run after building with npm run live-check [-- rounds].
-const { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } = require('node:fs')
+const {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  rmSync,
+} = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join, resolve } = require('node:path')
 
@@ -21,10 +28,22 @@ function launch(entry, args, options) {
 if (!process.versions.electron) {
   module.exports = launch
   if (require.main === module) {
+    if (!existsSync(resolve(__dirname, '../out/main/index.js'))) {
+      console.error('Yakusu is not built. Run npm run build before npm run live-check.')
+      process.exitCode = 1
+      return
+    }
     const child = launch(__filename, process.argv.slice(2), { stdio: 'inherit' })
+    let interruptedExitCode
+    const interrupt = (code) => {
+      interruptedExitCode = code
+      child.kill('SIGTERM')
+    }
+    process.once('SIGINT', () => interrupt(130))
+    process.once('SIGTERM', () => interrupt(143))
     child.on('error', (error) => console.error(`Could not launch Electron: ${error.message}`))
     child.on('close', (code) => {
-      process.exitCode = code ?? 1
+      process.exitCode = interruptedExitCode ?? code ?? 1
     })
   }
   return
@@ -178,7 +197,7 @@ async function checkCase({
     output: session?.output,
     error: session?.message,
     dom: {
-      direction: document.querySelector('.direction')?.textContent ?? null,
+      direction: document.querySelector('.direction-bar')?.textContent ?? null,
       status: document.querySelector('.footer-status')?.textContent ?? null,
       translation: translation(),
       bullets: [...document.querySelectorAll('.explanation li')].map((li) => li.textContent),
