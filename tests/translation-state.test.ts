@@ -29,15 +29,23 @@ it('publishes the first useful output immediately, then coalesces unread stream 
   const state = new TranslationState((event) => events.push(event))
   const request = state.begin(input)
   state.update(request, { kind: 'text', text: '<<en>' })
+  expect(events.at(-1)).toMatchObject({
+    kind: 'translation',
+    display: { kind: 'streaming', output: { translation: '' } },
+  })
+  const beforeVisible = events.length
   state.update(request, { kind: 'text', text: 'ja>>\n' })
+  for (let i = 0; i < 100; i++) state.update(request, { kind: 'text', text: ' ' })
+  expect(events).toHaveLength(beforeVisible)
   state.update(request, { kind: 'text', text: '訳' })
   expect(events.at(-1)).toMatchObject({
     kind: 'translation',
     display: { output: { translation: '訳' } },
   })
   const first = events.length
+  const firstRevision = state.display().revision
   for (let i = 0; i < 100; i++) state.update(request, { kind: 'text', text: '文' })
-  expect(events.slice(first)).toEqual([{ kind: 'translationPending', revision: first + 1 }])
+  expect(events.slice(first)).toEqual([{ kind: 'translationPending', revision: firstRevision + 1 }])
   const display = state.display()
   expect(display).toMatchObject({ output: { translation: '訳' + '文'.repeat(100) } })
   expect(display).not.toHaveProperty('raw')

@@ -75,8 +75,9 @@ export class TranslationState {
   }
 
   private apply(action: SessionAction) {
-    const next = sessionReducer(this.state, action)
-    if (next === this.state) return
+    const previous = this.state
+    const next = sessionReducer(previous, action)
+    if (next === previous) return
     this.state = next
     this.revision++
     if (action.kind === 'input') this.sourceHasBullets = hasBulletLines(action.source)
@@ -84,7 +85,8 @@ export class TranslationState {
     if (action.kind !== 'text' || !this.firstOutput) {
       const display = this.display()
       this.firstOutput ||= 'output' in display && Boolean(display.output.translation)
-      this.emit({ kind: 'translation', display })
+      if (action.kind !== 'text' || previous.kind !== 'streaming' || this.firstOutput)
+        this.emit({ kind: 'translation', display })
     } else if (!this.pending) {
       // One notification covers all subsequent tokens until the renderer reads the display.
       this.pending = true
