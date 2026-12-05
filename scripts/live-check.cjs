@@ -35,14 +35,21 @@ if (!process.versions.electron) {
     }
     const child = launch(__filename, process.argv.slice(2), { stdio: 'inherit' })
     let interruptedExitCode
+    let shutdownTimer
     const interrupt = (code) => {
+      if (interruptedExitCode !== undefined) {
+        child.kill('SIGKILL')
+        return
+      }
       interruptedExitCode = code
       child.kill('SIGTERM')
+      shutdownTimer = setTimeout(() => child.kill('SIGKILL'), 1000)
     }
-    process.once('SIGINT', () => interrupt(130))
-    process.once('SIGTERM', () => interrupt(143))
+    process.on('SIGINT', () => interrupt(130))
+    process.on('SIGTERM', () => interrupt(143))
     child.on('error', (error) => console.error(`Could not launch Electron: ${error.message}`))
     child.on('close', (code) => {
+      clearTimeout(shutdownTimer)
       process.exitCode = interruptedExitCode ?? code ?? 1
     })
   }
