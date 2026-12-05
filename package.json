@@ -18,12 +18,13 @@
     "format:check": "oxfmt --check . && xcrun swift-format lint --strict -r native",
     "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives src tests electron.vite.config.ts vitest.config.ts",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm test",
-    "smoke": "env -u ELECTRON_RUN_AS_NODE electron scripts/app-smoke.cjs",
+    "smoke": "env -u ELECTRON_RUN_AS_NODE node scripts/run-app-smoke.cjs",
     "audit": "npm audit --include=dev --include=optional --include=peer --audit-level=high"
   },
   "build": {
     "appId": "local.yakusu",
     "productName": "Yakusu",
+    "npmRebuild": false,
     "directories": {
       "output": "dist"
     },

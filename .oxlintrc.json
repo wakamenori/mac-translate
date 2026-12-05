@@ -19,7 +19,16 @@
         "import/no-nodejs-modules": "error",
         "no-restricted-imports": [
           "error",
-          { "patterns": ["electron", "electron/**", "**/main/**", "**/preload/**"] }
+          {
+            "patterns": [
+              "electron",
+              "electron/**",
+              "**/main",
+              "**/main/**",
+              "**/preload",
+              "**/preload/**"
+            ]
+          }
         ]
       }
     },
@@ -39,8 +48,11 @@
               "react-dom/**",
               "jotai",
               "jotai/**",
+              "**/main",
               "**/main/**",
+              "**/preload",
               "**/preload/**",
+              "**/renderer",
               "**/renderer/**"
             ]
           }
