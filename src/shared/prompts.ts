@@ -1,5 +1,5 @@
-import type { channels } from './ipc'
-import type { Direction, IPCRequest } from './ipc-requests'
+import type { Direction } from './ipc-requests'
+import type { SentencePair } from './session'
 
 export function directionFromText(input: string): Direction {
   return /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(input)
@@ -22,10 +22,12 @@ Reply with exactly one "[sN] translation" line per source sentence, in order. Ke
 ${lengthRule} No quotes, headings, explanations, reasoning or closing words. If you must decline, output only <<refused>>.`
 }
 
-type SentenceRequest = IPCRequest<typeof channels.sentence>
-type SentencePair = SentenceRequest['before'][number]
-
-export function buildSentencePrompt(args: Omit<SentenceRequest, 'id'>) {
+export function buildSentencePrompt(args: {
+  direction: Direction
+  text: string
+  before: SentencePair[]
+  after: SentencePair[]
+}) {
   const pairs = (list: SentencePair[]) => list.map((p) => `${p.source}\n=> ${p.target}`).join('\n')
   const context = [
     args.before.length ? `Before:\n${pairs(args.before)}` : '',

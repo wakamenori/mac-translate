@@ -1,16 +1,19 @@
-import { parseOutput } from '../shared/parser'
-import { segmentDocument, type SourceDocument } from '../shared/segment'
+import { refusal } from '../shared/parser'
+import { joinLines } from '../shared/segment'
 import {
   canAbort,
   initialDisplay,
   initialSession,
+  otherSide,
+  readDocument,
   sessionReducer,
   type SessionAction,
   type SessionStart,
   type SessionUpdate,
   type TranslationDisplay,
 } from '../shared/session'
-import type { AppEvent } from '../shared/ipc'
+import type { AppEvent, channels } from '../shared/ipc'
+import type { IPCRequest } from '../shared/ipc-requests'
 
 export type TranslationRequest = { id: number; signal: AbortSignal }
 
@@ -18,7 +21,6 @@ export class TranslationState {
   private state = initialSession
   private revision = 0
   private controller = new AbortController()
-  private document: SourceDocument = { lines: [] }
   private firstOutput = false
   private awaitingDisplayRead = false
   private cachedDisplay = initialDisplay
@@ -27,6 +29,10 @@ export class TranslationState {
 
   get session() {
     return this.state
+  }
+
+  get document() {
+    return 'document' in this.state ? this.state.document : { lines: [] }
   }
 
   begin(start: SessionStart): TranslationRequest {
@@ -49,12 +55,48 @@ export class TranslationState {
   abort(generation = this.state.generation) {
     if (generation !== this.state.generation || !canAbort(this.state)) return false
     this.controller.abort()
+    this.controller = new AbortController()
     this.apply({ kind: 'abort', generation })
     return true
   }
 
-  completeOutput() {
-    return 'raw' in this.state ? parseOutput(this.state.raw, true, this.document) : null
+  edit(request: IPCRequest<typeof channels.sentence>) {
+    const state = this.state
+    if (!('lines' in state) || !this.apply({ kind: 'edit', ...request })) return
+    const text = request.text.trim()
+    if (!text) return
+    const side = request.side
+    const target = otherSide[side]
+    const sentences = state.lines
+      .flatMap((line) => line.sentences)
+      .filter((sentence) => sentence.source || sentence.target)
+    const index = sentences.findIndex(({ id }) => id === request.sentenceId)
+    const context = (list: typeof sentences) =>
+      list
+        .filter((sentence) => sentence[side].trim() && sentence[target].trim())
+        .map((sentence) => ({ source: sentence[side], target: sentence[target] }))
+    return {
+      id: request.generation,
+      signal: this.controller.signal,
+      text,
+      direction: { source: state.direction[side], target: state.direction[target] },
+      before: context(sentences.slice(Math.max(0, index - 2), index)),
+      after: context(sentences.slice(index + 1, index + 3)),
+    }
+  }
+
+  undo(request: IPCRequest<typeof channels.undo>) {
+    this.apply({ kind: 'undo', ...request })
+  }
+
+  editFailed(sentenceId: string) {
+    const state = this.state
+    return (
+      'lines' in state &&
+      state.lines.some((line) =>
+        line.sentences.some((s) => s.id === sentenceId && s.work?.kind === 'error'),
+      )
+    )
   }
 
   display(): TranslationDisplay {
@@ -62,13 +104,33 @@ export class TranslationState {
     if (this.cachedDisplay.revision === this.revision) return this.cachedDisplay
     const state = this.state
     if ('raw' in state) {
-      const { raw, ...view } = state
-      const output = parseOutput(
-        raw,
-        state.kind !== 'requesting' && state.kind !== 'streaming',
-        this.document,
-      )
-      this.cachedDisplay = { ...view, output, revision: this.revision }
+      const { raw: _raw, document: _document, ...view } = state
+      const { lines, target } =
+        'lines' in state
+          ? {
+              lines: state.lines,
+              target: joinLines(state.lines, (sentence) => sentence.target.trim()),
+            }
+          : readDocument(state, false)
+      this.cachedDisplay = {
+        ...view,
+        lines: lines.map((line) => ({
+          ...line,
+          sentences: line.sentences.map(({ undo, work, ...pair }) => {
+            const status =
+              work?.kind === 'translating'
+                ? { ...work, text: refusal.startsWith(work.text.trim()) ? '' : work.text.trim() }
+                : work
+            return {
+              ...pair,
+              ...(status && { work: status }),
+              ...(undo && { undoSide: undo.side }),
+            }
+          }),
+        })),
+        columns: { source: joinLines(lines, (sentence) => sentence.source.trim()), target },
+        revision: this.revision,
+      }
     } else {
       this.cachedDisplay = { ...state, revision: this.revision }
     }
@@ -78,19 +140,18 @@ export class TranslationState {
   private apply(action: SessionAction) {
     const previous = this.state
     const next = sessionReducer(previous, action)
-    if (next === previous) return
+    if (next === previous) return false
     this.state = next
     this.revision++
-    if (action.kind === 'input') this.document = segmentDocument(action.source)
-
     if (action.kind !== 'text' || !this.firstOutput) {
       const display = this.display()
-      this.firstOutput ||= 'output' in display && Boolean(display.output.translation)
+      this.firstOutput ||= 'columns' in display && Boolean(display.columns.target)
       if (action.kind !== 'text' || previous.kind !== 'streaming' || this.firstOutput)
         this.emit({ kind: 'translation', display })
     } else if (!this.awaitingDisplayRead) {
       this.awaitingDisplayRead = true
       this.emit({ kind: 'translationPending', revision: this.revision })
     }
+    return true
   }
 }

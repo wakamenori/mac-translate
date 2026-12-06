@@ -17,6 +17,7 @@ export const channels = {
   abort: 'translation:abort',
   copy: 'translation:copy',
   sentence: 'translation:sentence',
+  undo: 'translation:undo',
   permissions: 'permissions:open',
   link: 'link:open',
   selection: 'selection:reply',
@@ -27,7 +28,7 @@ type Replies = {
   [channels.get]: AppSnapshot
   [channels.settings]: AppSnapshot
   [channels.display]: TranslationDisplay
-  [channels.sentence]: SentenceResult
+  [channels.sentence]: 'restore-draft' | void
 }
 export type RequestChannel = Exclude<
   (typeof channels)[keyof typeof channels],
@@ -35,15 +36,11 @@ export type RequestChannel = Exclude<
 >
 export type IPCResponse<K extends RequestChannel> = K extends keyof Replies ? Replies[K] : void
 
-export type SentenceResult = { ok: true; text: string } | { ok: false; message: string }
-
 export type AppEvent =
   | { kind: 'translation'; display: TranslationDisplay }
   | { kind: 'translationPending'; revision: number }
   | { kind: 'settings' }
   | { kind: 'copied' }
-  | { kind: 'copy' }
-  | { kind: 'sentence'; id: number; text: string }
   | { kind: 'focusInput' }
   | { kind: 'openSettings' }
   | { kind: 'shortcutRecordingEnded'; id: string }
@@ -59,6 +56,7 @@ export type Bridge = {
   abortTranslation: BridgeMethod<typeof channels.abort>
   copyTranslation: BridgeMethod<typeof channels.copy>
   translateSentence: BridgeMethod<typeof channels.sentence>
+  undoSentence: BridgeMethod<typeof channels.undo>
   openPermissions: BridgeMethod<typeof channels.permissions>
   openLink: BridgeMethod<typeof channels.link>
   replySelection: BridgeMethod<typeof channels.selection>

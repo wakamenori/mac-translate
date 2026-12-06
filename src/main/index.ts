@@ -21,7 +21,7 @@ import { HelperClient } from './helper'
 import { SettingsStore } from './settings'
 import { ProviderError, ProviderService } from './provider'
 import { buildPrompt, buildSentencePrompt, directionFromText } from '../shared/prompts'
-import { segmentDocument, taggedInput } from '../shared/segment'
+import { taggedInput } from '../shared/segment'
 import type { SessionStart } from '../shared/session'
 import { TranslationState, type TranslationRequest } from './translation-state'
 import {
@@ -30,9 +30,8 @@ import {
   type AppSnapshot,
   type IPCResponse,
   type RequestChannel,
-  type SentenceResult,
 } from '../shared/ipc'
-import { requestSchemas, type IPCRequest } from '../shared/ipc-requests'
+import { requestSchemas, type IPCRequest, type Side } from '../shared/ipc-requests'
 import type { ShortcutStatus, Permissions } from '../shared/settings'
 import { keyUpdatesSchema } from '../shared/settings-schema'
 
@@ -301,7 +300,7 @@ async function translate(source: string, capture?: TranslationRequest & { curren
   current.inputChars = input.length
   try {
     await provider.translate({
-      input: taggedInput(segmentDocument(input)),
+      input: taggedInput(translation.document),
       system,
       signal,
       hooks: {
@@ -317,9 +316,8 @@ async function translate(source: string, capture?: TranslationRequest & { curren
       },
     })
     if (!translation.isCurrent(context)) return
-    const parsed = translation.completeOutput()
-    if (!parsed?.translation) throw new ProviderError('refused')
     translation.update(context, { kind: 'done' })
+    if (translation.session.kind !== 'done') throw new ProviderError('refused')
     finish('done', current)
   } catch (error) {
     if (!translation.isCurrent(context)) return
@@ -361,40 +359,51 @@ function handleRequest<K extends RequestChannel>(
     return callback(request.data)
   })
 }
-async function copyText(text = translation.completeOutput()?.translation) {
+async function copyText(side: Side = 'target') {
+  const display = translation.display()
+  const text = 'columns' in display ? display.columns[side] : ''
   if (!text) return
   await clipboard.writeText(text)
   emit({ kind: 'copied' })
 }
 async function translateSentence(
   request: IPCRequest<typeof channels.sentence>,
-): Promise<SentenceResult> {
-  const prompt = buildSentencePrompt(request)
-  let text = ''
+): Promise<IPCResponse<typeof channels.sentence>> {
+  const edit = translation.edit(request)
+  if (!edit) return
+  const { sentenceId } = request
+  const prompt = buildSentencePrompt(edit)
   try {
     await provider.translate({
       input: prompt.input,
       system: prompt.system,
-      signal: new AbortController().signal,
+      signal: edit.signal,
       hooks: {
         meta: () => {},
         mark: () => {},
-        text: (chunk) => {
-          text += chunk
-          if (!'<<refused>>'.startsWith(text.trim()))
-            emit({ kind: 'sentence', id: request.id, text: text.trim() })
-        },
+        text: (text) => translation.update(edit, { kind: 'sentence-text', sentenceId, text }),
       },
     })
   } catch (error) {
+    if (!translation.isCurrent(edit))
+      return edit.id === translation.session.generation ? 'restore-draft' : undefined
     const code = error instanceof ProviderError ? error.code : 'network'
     log('sentence-' + code)
-    return { ok: false, message: sentenceFailureMessages[code] }
+    translation.update(edit, {
+      kind: 'edit-error',
+      sentenceId,
+      message: sentenceFailureMessages[code],
+    })
+    return 'restore-draft'
   }
-  const result = text.trim()
-  if (!result || result.startsWith('<<refused>>'))
-    return { ok: false, message: sentenceFailureMessages.refused }
-  return { ok: true, text: result }
+  if (!translation.isCurrent(edit))
+    return edit.id === translation.session.generation ? 'restore-draft' : undefined
+  translation.update(edit, {
+    kind: 'apply',
+    sentenceId,
+    refusedMessage: sentenceFailureMessages.refused,
+  })
+  if (translation.editFailed(sentenceId)) return 'restore-draft'
 }
 function syncLoginItem() {
   const options = { args: ['--autostart'] }
@@ -438,8 +447,9 @@ function setupIPC() {
   })
   handleRequest(channels.display, () => translation.display())
   handleRequest(channels.abort, (generation) => abort(generation))
-  handleRequest(channels.copy, (text) => copyText(text))
+  handleRequest(channels.copy, (side) => copyText(side))
   handleRequest(channels.sentence, (request) => translateSentence(request))
+  handleRequest(channels.undo, (request) => translation.undo(request))
   handleRequest(channels.permissions, () =>
     shell.openExternal(
       'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
@@ -617,7 +627,7 @@ async function main() {
               void ownSelection()
                 .then((text) => {
                   if (text) return window.webContents.copy()
-                  emit({ kind: 'copy' })
+                  return copyText()
                 })
                 .catch(() => log('menu-copy-failed'))
             },

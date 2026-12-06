@@ -1,5 +1,5 @@
-import { joinText, lineSeparator, type LineBreak, type SourceDocument } from './segment'
-export type ParsedOutput = {
+import { joinLines, type SourceDocument } from './segment'
+type ParsedOutput = {
   sentences: Record<string, string>
   translation: string
   untagged: boolean
@@ -12,24 +12,7 @@ export const emptyOutput: ParsedOutput = {
 }
 const tagged = /^\[s(\d+)\]\s?(.*)$/
 const unfinishedTag = /^\[[^\]]*$/
-const refusal = '<<refused>>'
-const breakRank = { start: 0, newline: 1, blank: 2 } satisfies Record<LineBreak, number>
-
-function assemble(document: SourceDocument, sentences: Record<string, string>) {
-  let out = ''
-  let breakSinceLastText: LineBreak = 'start'
-  for (const line of document.lines) {
-    if (breakRank[line.before] > breakRank[breakSinceLastText]) breakSinceLastText = line.before
-    const text = line.sentences
-      .map(({ id }) => sentences[id]?.trim() ?? '')
-      .filter(Boolean)
-      .reduce((text, part) => (text ? joinText(text, part) : part), '')
-    if (!text) continue
-    out += (out ? lineSeparator[breakSinceLastText] : '') + text
-    breakSinceLastText = 'start'
-  }
-  return out
-}
+export const refusal = '<<refused>>'
 
 export function parseOutput(
   raw: string,
@@ -55,5 +38,9 @@ export function parseOutput(
     const translation = untaggedLines.join('\n').trim()
     return { sentences, translation, untagged: Boolean(translation) }
   }
-  return { sentences, translation: assemble(document, sentences), untagged: false }
+  return {
+    sentences,
+    translation: joinLines(document.lines, ({ id }) => sentences[id]?.trim() ?? ''),
+    untagged: false,
+  }
 }

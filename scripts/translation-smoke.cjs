@@ -168,7 +168,8 @@ app.once('browser-window-created', (_event, win) => {
         'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); performance.now()',
       )
     const abort = (generation) => call('abortTranslation', 'translation:abort', generation)
-    const copy = () => call('copyTranslation', 'translation:copy')
+    const copy = () =>
+      call('copyTranslation', 'translation:copy', ...(legacyBridgeBuild ? [] : ['target']))
     const waitText = (expected) => waitUntil(expected, async () => (await text()) === expected)
     const waitState = (kind) => waitUntil(kind, async () => (await get()).kind === kind)
     const check = (label, fixed) => {
@@ -298,7 +299,7 @@ app.once('browser-window-created', (_event, win) => {
         displayReply = { snapshots: [], release: deferred() }
         pending.write(' update')
         await waitUntil('older display reply captured', () => displayReply.snapshots.length)
-        assert.equal(displayReply.snapshots[0].output.translation, 'First update')
+        assert.equal(displayReply.snapshots[0].columns.target, 'First update')
         pending.write(' newest')
         const gate = displayReply
         displayReply = undefined

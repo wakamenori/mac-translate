@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { atom, useAtom } from 'jotai'
 import type { AppSettings, AppSnapshot, Bridge, AppEvent } from '../../shared/ipc'
-import { canAbort, initialDisplay, type TranslationDisplay } from '../../shared/session'
-import { emptyOutput } from '../../shared/parser'
-import { BilingualEditor, DraftEditor, formatSendKey, type EditorHandle, type Side } from './Editor'
+import { canAbort, initialDisplay, isBusy, type TranslationDisplay } from '../../shared/session'
+import type { Side } from '../../shared/ipc-requests'
+import { BilingualEditor, DraftEditor, formatSendKey } from './Editor'
 import { languageNames } from './language'
 import {
   applySettingsPatch,
@@ -66,15 +66,14 @@ export function App() {
   const [visible, setVisible] = useState(!document.hidden)
   const [connectionError, setConnectionError] = useState('')
   const draftInput = useRef<HTMLTextAreaElement>(null)
-  const editor = useRef<EditorHandle | null>(null)
   const latest = useRef(initialDisplay)
   const published = useRef(initialDisplay)
   const lastEscape = useRef<{ generation: number; time: number } | null>(null)
   const pendingRevision = useRef(0)
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const parsed = 'output' in session ? session.output : emptyOutput
-  const busy = canAbort(session)
+  const targetText = 'columns' in session ? session.columns.target : ''
+  const busy = isBusy(session)
   const clearFlush = () => {
     if (flushTimer.current) clearTimeout(flushTimer.current)
     flushTimer.current = null
@@ -139,11 +138,6 @@ export function App() {
         case 'focusInput':
           draftInput.current?.focus({ preventScroll: true })
           break
-        case 'copy':
-          copy()
-          break
-        case 'sentence':
-          break
         case 'selection':
           void window.yakusu
             .replySelection({ id: event.id, text: selectedText() })
@@ -186,15 +180,8 @@ export function App() {
     lastEscape.current = null
   }, [settingsOpen])
   const copy = (side: Side = 'target') => {
-    const text = editor.current?.text(side)
-    if (!text) return
     void window.yakusu
-      .copyTranslation(text)
-      .then(() => {
-        setCopied(true)
-        if (copyTimer.current) clearTimeout(copyTimer.current)
-        copyTimer.current = setTimeout(() => setCopied(false), 1600)
-      })
+      .copyTranslation(side)
       .catch(() => setConnectionError('コピーできませんでした'))
   }
   const abortTranslation = (generation: number) => {
@@ -234,7 +221,8 @@ export function App() {
         event.metaKey &&
         event.key.toLowerCase() === 'c' &&
         !selectedText() &&
-        editor.current?.text('target')
+        'columns' in latest.current &&
+        latest.current.columns.target
       ) {
         event.preventDefault()
         copy()
@@ -255,7 +243,7 @@ export function App() {
   const quickShortcutLabel = formatShortcut(snapshot?.shortcuts.quick.accelerator ?? 'Command+U')
   const statusDotClass = busy
     ? 'status-dot working'
-    : session.kind === 'done' && parsed.translation
+    : session.kind === 'done' && targetText
       ? 'status-dot ready'
       : 'status-dot idle'
   const missingPermissions = Boolean(
@@ -295,7 +283,7 @@ export function App() {
             className="header-btn"
             title="訳文をコピー ⌘C"
             aria-label="訳文をコピー"
-            disabled={!parsed.translation}
+            disabled={!targetText}
             onClick={() => copy()}
           >
             <Icon name="copy" size={14} />
@@ -347,13 +335,11 @@ export function App() {
             )}
 
             <BilingualEditor
-              source={session.source}
-              output={parsed}
-              direction={session.direction}
+              session={session}
               busy={busy}
               sendKey={settings.sendKey}
-              handle={editor}
               onCopy={copy}
+              onConnectionError={() => setConnectionError('送信できませんでした')}
             />
 
             {session.kind === 'error' && (
@@ -389,7 +375,7 @@ export function App() {
             </span>
           ) : session.kind === 'aborted' || session.kind === 'capture-aborted' ? (
             <span className="footer-status">中断しました</span>
-          ) : session.kind === 'done' && parsed.translation ? (
+          ) : session.kind === 'done' && targetText ? (
             <button className="footer-copy-btn" onClick={() => copy()}>
               <span>コピー</span>
               <kbd className="kbd">⌘C</kbd>
@@ -401,7 +387,7 @@ export function App() {
           )}
         </div>
         <div className="footer-right">
-          {busy ? (
+          {canAbort(session) ? (
             <button className="abort-btn" onClick={() => abortTranslation(session.generation)}>
               <span>中断する</span>
               <kbd className="kbd">Esc ×2</kbd>

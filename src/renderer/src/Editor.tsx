@@ -1,38 +1,20 @@
 import {
-  useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type MouseEvent,
   type RefObject,
 } from 'react'
-import type { ParsedOutput } from '../../shared/parser'
-import {
-  glue,
-  joinText,
-  lineSeparator,
-  segmentDocument,
-  type LineBreak,
-} from '../../shared/segment'
-import type { Direction } from '../../shared/ipc-requests'
+import { glue, type Line } from '../../shared/segment'
+import type { Side } from '../../shared/ipc-requests'
+import { otherSide, type DisplaySentence, type TranslationDisplay } from '../../shared/session'
 import type { Settings } from '../../shared/settings'
 import { languageNames } from './language'
 
-export type Side = 'source' | 'target'
-type Pair = Record<Side, string>
-type Sentence = Pair & { id: string }
-type Line = { before: LineBreak; sentences: Sentence[] }
-type Draft = { side: Side; text: string }
-type Flight = { request: number; side: Side; text: string; draft: Draft }
-type Undo = { pair: Pair; side: Side }
+type Draft = { side: Side; text: string; showError?: boolean }
 type SendKey = Settings['sendKey']
-export type EditorHandle = { text: (side: Side) => string }
 
-const other = { source: 'target', target: 'source' } as const satisfies Record<Side, Side>
-const breakRank = { start: 0, newline: 1, blank: 2 } satisfies Record<LineBreak, number>
-const stronger = (a: LineBreak | null, b: LineBreak) => (a && breakRank[a] >= breakRank[b] ? a : b)
 const without = <T,>(record: Record<string, T>, key: string) => {
   const { [key]: _removed, ...rest } = record
   return rest
@@ -102,35 +84,6 @@ function FadeText({ text }: { text: string }) {
   }
   if (offset < text.length) nodes.push(<span key={offset}>{spans(offset, text.length)}</span>)
   return <>{nodes}</>
-}
-
-function baseLines(source: string, output: ParsedOutput): Line[] {
-  if (output.untagged)
-    return [{ before: 'start', sentences: [{ id: 'all', source, target: output.translation }] }]
-  return segmentDocument(source).lines.map((line) => ({
-    before: line.before,
-    sentences: line.sentences.map((sentence) => ({
-      id: sentence.id,
-      source: sentence.text,
-      target: output.sentences[sentence.id] ?? '',
-    })),
-  }))
-}
-
-function columnText(lines: Line[], side: Side) {
-  let out = ''
-  let pending: LineBreak | null = null
-  for (const line of lines) {
-    pending = stronger(pending, line.before)
-    const text = line.sentences
-      .map((sentence) => sentence[side].trim())
-      .filter(Boolean)
-      .reduce((joined, part) => (joined ? joinText(joined, part) : part), '')
-    if (!text) continue
-    out = out ? out + lineSeparator[pending] + text : text
-    pending = null
-  }
-  return out
 }
 
 function caretOffset(element: HTMLElement, x: number, y: number) {
@@ -204,130 +157,49 @@ function SentenceInput({
 }
 
 export function BilingualEditor({
-  source,
-  output,
-  direction,
+  session,
   busy,
   sendKey,
-  handle,
   onCopy,
+  onConnectionError,
 }: {
-  source: string
-  output: ParsedOutput
-  direction: Direction
+  session: Extract<TranslationDisplay, { lines: Line<DisplaySentence>[] }>
   busy: boolean
   sendKey: SendKey
-  handle: RefObject<EditorHandle | null>
   onCopy: (side: Side) => void
+  onConnectionError: () => void
 }) {
-  const base = useMemo(() => baseLines(source, output), [source, output])
-  const [applied, setApplied] = useState<Record<string, Pair>>({})
+  const { lines, columns, direction, generation } = session
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
-  const [flights, setFlights] = useState<Record<string, Flight>>({})
-  const [undo, setUndo] = useState<Record<string, Undo>>({})
-  const [errors, setErrors] = useState<Record<string, string>>({})
   const [hover, setHover] = useState<string | null>(null)
   const [focus, setFocus] = useState<{ id: string; side: Side; caret: number | null } | null>(null)
-  const nextRequest = useRef(0)
-  const latestRequest = useRef<Record<string, number>>({})
+  const sides: Side[] = direction.source === 'en' ? ['source', 'target'] : ['target', 'source']
 
-  const lines = useMemo(() => {
-    const visible: Line[] = []
-    let carried: LineBreak | null = null
-    for (const line of base) {
-      const sentences = line.sentences
-        .map((sentence) => ({ ...sentence, ...applied[sentence.id] }))
-        .filter((sentence) => !applied[sentence.id] || sentence.source || sentence.target)
-      carried = stronger(carried, line.before)
-      if (!sentences.length) continue
-      visible.push({ before: visible.length ? carried : 'start', sentences })
-      carried = null
-    }
-    return visible
-  }, [base, applied])
-  const sentences = useMemo(() => lines.flatMap((line) => line.sentences), [lines])
-
-  useLayoutEffect(() => {
-    handle.current = { text: (side) => columnText(lines, side) }
-  })
-  useLayoutEffect(
-    () => () => {
-      handle.current = null
-    },
-    [handle],
-  )
-  useEffect(
-    () =>
-      window.yakusu.subscribe((event) => {
-        if (event.kind !== 'sentence') return
-        setFlights((current) => {
-          const entry = Object.entries(current).find(([, f]) => f.request === event.id)
-          return entry ? { ...current, [entry[0]]: { ...entry[1], text: event.text } } : current
-        })
-      }),
-    [],
-  )
-
-  const columns: Side[] = direction.source === 'en' ? ['source', 'target'] : ['target', 'source']
-  const editable = !busy
-
-  const reflect = async (id: string) => {
-    const draft = drafts[id]
-    const index = sentences.findIndex((sentence) => sentence.id === id)
-    const sentence = sentences[index]
-    if (!draft || !sentence) return
-    const text = draft.text.trim()
-    const target = other[draft.side]
-    const previous = { source: sentence.source, target: sentence.target }
-    setDrafts((current) => without(current, id))
-    setErrors((current) => without(current, id))
-    if (!text) {
-      setApplied((current) => ({ ...current, [id]: { source: '', target: '' } }))
-      return
-    }
-    const request = ++nextRequest.current
-    latestRequest.current[id] = request
-    setFlights((current) => ({ ...current, [id]: { request, side: target, text: '', draft } }))
-    const context = (list: Sentence[]) =>
-      list
-        .filter((s) => s[draft.side].trim() && s[target].trim())
-        .map((s) => ({ source: s[draft.side], target: s[target] }))
-    const result = await window.yakusu
-      .translateSentence({
-        id: request,
-        direction: { source: direction[draft.side], target: direction[target] },
-        text,
-        before: context(sentences.slice(Math.max(0, index - 2), index)),
-        after: context(sentences.slice(index + 1, index + 3)),
+  const reflect = (sentenceId: string) => {
+    const draft = drafts[sentenceId]
+    if (!draft) return
+    setDrafts((current) => without(current, sentenceId))
+    const restoreDraft = (showError: boolean) =>
+      setDrafts((current) =>
+        current[sentenceId] ? current : { ...current, [sentenceId]: { ...draft, showError } },
+      )
+    void window.yakusu
+      .translateSentence({ generation, sentenceId, side: draft.side, text: draft.text })
+      .then((result) => {
+        if (result === 'restore-draft') restoreDraft(true)
       })
-      .catch(() => ({ ok: false as const, message: '送信できませんでした' }))
-    if (latestRequest.current[id] !== request) return
-    setFlights((current) => without(current, id))
-    if (result.ok) {
-      const pair = { ...previous }
-      pair[draft.side] = text
-      pair[target] = result.text
-      setApplied((current) => ({ ...current, [id]: pair }))
-      setUndo((current) => ({ ...current, [id]: { pair: previous, side: target } }))
-    } else {
-      setDrafts((current) => (current[id] ? current : { ...current, [id]: draft }))
-      setErrors((current) => ({ ...current, [id]: result.message }))
-    }
-  }
-  const reflectAll = (ids: string[]) => {
-    for (const id of ids) reflect(id).catch(() => console.warn('reflect-failed'))
+      .catch(() => {
+        restoreDraft(false)
+        onConnectionError()
+      })
   }
 
-  const restore = (id: string) => {
-    const entry = undo[id]
-    if (!entry) return
-    setApplied((current) => ({ ...current, [id]: entry.pair }))
-    setUndo((current) => without(current, id))
-    setDrafts((current) => without(current, id))
+  const restore = (sentenceId: string) => {
+    setDrafts((current) => without(current, sentenceId))
+    void window.yakusu.undoSentence({ generation, sentenceId }).catch(onConnectionError)
   }
 
-  const edit = (sentence: Sentence, side: Side, value: string) => {
-    setErrors((current) => without(current, sentence.id))
+  const edit = (sentence: DisplaySentence, side: Side, value: string) => {
     setDrafts((current) =>
       value === sentence[side]
         ? without(current, sentence.id)
@@ -335,19 +207,23 @@ export function BilingualEditor({
     )
   }
 
-  const keyDown = (sentence: Sentence, side: Side) => (event: KeyboardEvent<HTMLSpanElement>) => {
-    const action = sendKeyAction(event, sendKey, 'sentence')
-    if (action === 'composing') return
-    if (action === 'submit' || action === 'enter') {
-      event.preventDefault()
-      if (action === 'submit') reflectAll([sentence.id])
-    } else if (event.key === 'Escape' && drafts[sentence.id]) {
-      event.preventDefault()
-      event.currentTarget.textContent = sentence[side]
-      setDrafts((current) => without(current, sentence.id))
-      setErrors((current) => without(current, sentence.id))
+  const keyDown =
+    (sentence: DisplaySentence, side: Side) => (event: KeyboardEvent<HTMLSpanElement>) => {
+      const action = sendKeyAction(event, sendKey, 'sentence')
+      if (action === 'composing') return
+      if (action === 'submit' || action === 'enter') {
+        event.preventDefault()
+        if (action === 'submit') reflect(sentence.id)
+      } else if (
+        event.key === 'Escape' &&
+        document.activeElement === event.currentTarget &&
+        drafts[sentence.id]?.side === side
+      ) {
+        event.preventDefault()
+        event.currentTarget.textContent = sentence[side]
+        setDrafts((current) => without(current, sentence.id))
+      }
     }
-  }
 
   const startEditing = (id: string, side: Side) => (event: MouseEvent<HTMLSpanElement>) => {
     if (event.button !== 0 || (event.target instanceof Element && event.target.closest('a'))) return
@@ -357,27 +233,28 @@ export function BilingualEditor({
 
   const submitLabel = formatSendKey(sendKey)
 
-  const sentenceNode = (sentence: Sentence, side: Side) => {
+  const sentenceNode = (sentence: DisplaySentence, side: Side) => {
     const draft = drafts[sentence.id]
-    const flight = flights[sentence.id]
+    const flight = sentence.work?.kind === 'translating' ? sentence.work : undefined
     const writing = flight?.side === side
     const locked = Boolean(flight) || (draft !== undefined && draft.side !== side)
     const dirty = draft?.side === side
-    const value = flight && !writing ? flight.draft.text : dirty ? draft.text : sentence[side]
+    const value = flight && !writing ? flight.input : dirty ? draft.text : sentence[side]
     const state = writing
       ? 'writing'
       : dirty
         ? 'dirty'
         : locked
           ? 'stale'
-          : undo[sentence.id]?.side === side
+          : sentence.undoSide === side
             ? 'fresh'
             : undefined
     const hovered = hover === sentence.id
     const onHover = (on: boolean) =>
       setHover((current) => (on ? sentence.id : current === sentence.id ? null : current))
     const text = writing ? flight.text : value
-    if (focus?.id === sentence.id && focus.side === side && editable && !locked)
+    const canEdit = !busy && !locked
+    if (focus?.id === sentence.id && focus.side === side && canEdit)
       return {
         text,
         node: (
@@ -394,7 +271,6 @@ export function BilingualEditor({
           />
         ),
       }
-    const canEdit = editable && !locked
     return {
       text,
       node: (
@@ -409,28 +285,35 @@ export function BilingualEditor({
           onMouseEnter={() => onHover(true)}
           onMouseLeave={() => onHover(false)}
         >
-          {side === 'target' && !dirty ? <FadeText text={text} /> : text}
+          {!dirty && (side === 'target' || writing || state === 'fresh') ? (
+            <FadeText text={text} />
+          ) : (
+            text
+          )}
         </span>
       ),
     }
   }
 
-  const cell = (line: Line, side: Side) => {
+  const cell = (line: Line<DisplaySentence>, side: Side) => {
     const parts: (string | ReturnType<typeof sentenceNode>['node'])[] = []
     let previous = ''
     for (const sentence of line.sentences) {
+      if (sentence.undoSide && !sentence.source && !sentence.target) continue
       const { text, node } = sentenceNode(sentence, side)
       if (previous && text) parts.push(glue(previous, text))
       parts.push(node)
       if (text) previous = text
     }
-    const dirty = line.sentences.filter((s) => drafts[s.id]?.side === side).map((s) => s.id)
-    const undoable = line.sentences
-      .filter((s) => undo[s.id]?.side === side && !flights[s.id])
-      .map((s) => s.id)
-    const error = dirty.map((id) => errors[id]).find(Boolean)
+    const dirty = line.sentences.filter(
+      (s) => drafts[s.id]?.side === side && s.work?.kind !== 'translating',
+    )
+    const undoable = line.sentences.filter(
+      (s) => s.undoSide === side && s.work?.kind !== 'translating',
+    )
+    const error = dirty.find((s) => drafts[s.id]?.showError && s.work?.kind === 'error')?.work
     const pending = busy && side === 'target' && !line.sentences.some((s) => s.target)
-    const toward = languageNames[direction[other[side]]]
+    const toward = languageNames[direction[otherSide[side]]]
     return (
       <div className={`pair-cell ${side}`} lang={direction[side]} key={side}>
         <div className="cell-text">{parts}</div>
@@ -440,20 +323,20 @@ export function BilingualEditor({
             className="reflect-btn"
             onMouseDown={(event) => {
               event.preventDefault()
-              reflectAll(dirty)
+              dirty.forEach(({ id }) => reflect(id))
             }}
           >
-            {side === columns[0] ? `${toward}へ →` : `← ${toward}へ`}
+            {side === sides[0] ? `${toward}へ →` : `← ${toward}へ`}
             <kbd className="kbd">{submitLabel}</kbd>
           </button>
         )}
-        {error && <p className="cell-error">{error}</p>}
+        {error?.kind === 'error' && <p className="cell-error">{error.message}</p>}
         {undoable.length > 0 && (
           <button
             className="undo-btn"
             title="直前の訳に戻す"
             aria-label="直前の訳に戻す"
-            onClick={() => undoable.forEach(restore)}
+            onClick={() => undoable.forEach(({ id }) => restore(id))}
           >
             ↺
           </button>
@@ -465,13 +348,13 @@ export function BilingualEditor({
   return (
     <div className="parallel">
       <div className="pair parallel-head">
-        {columns.map((side) => (
+        {sides.map((side) => (
           <div className="column-head" key={side}>
             <span>{languageNames[direction[side]]}</span>
             <button
               className="column-copy"
               title="この列をコピー"
-              disabled={busy || !columnText(lines, side)}
+              disabled={busy || !columns[side]}
               onClick={() => onCopy(side)}
             >
               コピー
@@ -479,16 +362,38 @@ export function BilingualEditor({
           </div>
         ))}
       </div>
-      {lines.map((line) => (
+      {spacedLines(lines).map(({ line, before, empty }) => (
         <div
-          className={`pair ${line.before === 'start' ? '' : `after-${line.before}`}`}
+          className={`pair ${empty ? 'empty' : before === 'start' ? '' : `after-${before}`}`}
           key={line.sentences[0]?.id}
         >
-          {columns.map((side) => cell(line, side))}
+          {sides.map((side) => cell(line, side))}
         </div>
       ))}
     </div>
   )
+}
+
+const breakRank = { start: 0, newline: 1, blank: 2 } as const
+
+function spacedLines(lines: Line<DisplaySentence>[]) {
+  let carried: Line<DisplaySentence>['before'] = 'start'
+  let seen = false
+  return lines.map((line) => {
+    const empty = line.sentences.every((s) => !s.source && !s.target)
+    if (empty) {
+      if (breakRank[line.before] > breakRank[carried]) carried = line.before
+      return { line, before: line.before, empty }
+    }
+    const before = !seen
+      ? 'start'
+      : breakRank[carried] > breakRank[line.before]
+        ? carried
+        : line.before
+    seen = true
+    carried = 'start'
+    return { line, before, empty }
+  })
 }
 
 export function DraftEditor({
