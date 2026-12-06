@@ -25,7 +25,7 @@ it('rejects a timeout, an invalid result and requests during or after child exit
   vi.useFakeTimers()
   const child = fakeChild(),
     client = new HelperClient(child)
-  const a = expect(client.request('frontmost', undefined, 10)).rejects.toThrow('helper-timeout')
+  const a = expect(client.request('frontmost', 10)).rejects.toThrow('helper-timeout')
   await vi.advanceTimersByTimeAsync(11)
   await a
   const b = expect(client.request('frontmost')).rejects.toThrow('bundleId')

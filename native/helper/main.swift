@@ -1,6 +1,5 @@
 import AppKit
 import ApplicationServices
-import NaturalLanguage
 
 private func prepareCopy() throws(CaptureFailure) -> () -> Void {
   let deadline = ContinuousClock.now + .seconds(1)
@@ -33,19 +32,7 @@ private func prepareCopy() throws(CaptureFailure) -> () -> Void {
   }
 }
 
-private actor LanguageDetector {
-  private let recognizer = NLLanguageRecognizer()
-
-  func detect(_ text: String) -> Language {
-    recognizer.reset()
-    recognizer.processString(String(text.prefix(1200)))
-    let top = recognizer.languageHypotheses(withMaximum: 1).first
-    return Language(language: top?.key.rawValue, confidence: top?.value ?? 0)
-  }
-}
-
 private final class HelperServer: Sendable {
-  private let detector = LanguageDetector()
   private let outputQueue = DispatchQueue(label: "yakusu.helper.output")
   private let captureQueue = DispatchQueue(label: "yakusu.helper.capture", qos: .userInitiated)
   private let captureSlot = DispatchSemaphore(value: 1)
@@ -102,8 +89,6 @@ private final class HelperServer: Sendable {
           self.captureSlot.signal()
           self.respond(request.id, result)
         }
-      case .detectLanguage(let text):
-        Task { respond(request.id, await detector.detect(text)) }
       case .unknown:
         respond(request.id, UnknownOperation())
       }

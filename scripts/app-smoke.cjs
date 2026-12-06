@@ -104,18 +104,15 @@ require('node:child_process').spawn = (file) => {
   helper.stdin.on('data', (data) => {
     const { id, op } = JSON.parse(data)
     helperRequests.push(op)
-    const results = {
-      permissions: { accessibility: true, postEvent: true },
-      detectLanguage: { language: 'en', confidence: 1 },
-    }
-    assert.ok(Object.hasOwn(results, op), 'Unexpected helper request: ' + op)
-    helper.stdout.write(JSON.stringify({ id, result: results[op] }) + '\n')
+    assert.equal(op, 'permissions')
+    const result = { accessibility: true, postEvent: true }
+    helper.stdout.write(JSON.stringify({ id, result }) + '\n')
   })
   return helper
 }
 let failGroq = true
 let finishSlowResponse
-const output = '<<en>ja>>\n[s1] 確認しました https://example.com/test'
+const output = '[s1] 確認しました https://example.com/test'
 const data = (text) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`
 const fakeFetch = async (url, init) => {
   assert.ok(
@@ -141,7 +138,8 @@ const fakeFetch = async (url, init) => {
   }
   assert.equal(body.stream, true)
   if (input === 'disconnect') return new Response(data('partial'))
-  if (input === 'slow')
+  if (input === 'はい') {
+    assert.match(body.messages[0].content, /Translate from ja into en\./)
     return new Response(
       new ReadableStream({
         start(controller) {
@@ -152,6 +150,7 @@ const fakeFetch = async (url, init) => {
         },
       }),
     )
+  }
   return new Response(data(output.slice(0, 12)) + data(output.slice(12)) + 'data: [DONE]\n\n')
 }
 globalThis.fetch = async (url) => {
@@ -227,6 +226,10 @@ async function checkRequestBoundary(win, evaluate) {
     [
       'translation:sentence',
       { id: 1, direction: { source: 'en', target: 'ja' }, text: '', before: [], after: [] },
+    ],
+    [
+      'translation:sentence',
+      { id: 1, direction: { source: 'fr', target: 'ja' }, text: 'Bonjour', before: [], after: [] },
     ],
     ['permissions:open', 1],
     ['link:open', 'file:///tmp/invalid'],
@@ -502,9 +505,16 @@ app.once('browser-window-created', (_event, win) => {
       await evaluate('window.yakusu.startTranslation("disconnect")')
       await waitUntil(async () => (await get()).translation.kind === 'error')
       assert.equal((await get()).translation.source, 'disconnect')
-      await evaluate('window.yakusu.startTranslation("slow")')
+      await evaluate('window.yakusu.startTranslation("はい")')
       await waitUntil(() => finishSlowResponse)
       assert.equal((await get()).translation.kind, 'requesting')
+      await waitUntil(() =>
+        evaluate('document.querySelector(".pair-cell[lang=ja]")?.textContent === "はい"'),
+      )
+      assert.deepEqual(
+        await evaluate('[...document.querySelectorAll(".pair-cell")].map(cell => cell.lang)'),
+        ['en', 'ja'],
+      )
       assert.match(
         await evaluate(
           'window.yakusu.abortTranslation(null).then(() => "", error => error.message)',

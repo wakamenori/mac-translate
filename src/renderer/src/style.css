@@ -192,14 +192,6 @@ a:hover {
   font-weight: 700;
 }
 
-.working-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: pulse 1.2s ease-in-out infinite;
-}
-
 .header-actions {
   display: flex;
   align-items: center;

@@ -27,7 +27,7 @@ function installFakeProvider(scenario) {
       assert.equal(request.stream, true)
       if (request.messages[1].content.startsWith('[s1] 来週の定例')) {
         if (scenario === 'api error') return new Response(null, { status: 503 })
-        if (scenario === 'blank response') return stream('<<ja>en>>\n')
+        if (scenario === 'blank response') return stream('[s1] \n')
         if (scenario === 'timeout') {
           return new Promise((_, reject) => {
             init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })

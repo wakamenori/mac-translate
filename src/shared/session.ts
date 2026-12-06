@@ -1,9 +1,9 @@
+import type { Direction } from './ipc-requests'
 import type { ParsedOutput } from './parser'
 
-export type Direction = { source: string; target: string }
-export type Meta = { direction: Direction | null; model: string; fallback: boolean }
+export type Meta = { model: string; fallback: boolean }
 type Failure = { message: string; retryable: boolean; missingKeys: boolean }
-type Input = { source: string; truncated: boolean }
+type Input = { source: string; direction: Direction; truncated: boolean }
 type Base = { generation: number }
 type InputStage = Input & { meta: Meta | null } & (
     | { kind: 'requesting' | 'streaming' | 'aborted' | 'done' }
@@ -22,7 +22,7 @@ export type SessionUpdate =
   | SessionStart
   | { kind: 'meta'; meta: Meta }
   | { kind: 'text'; text: string }
-  | { kind: 'done'; direction: Direction }
+  | { kind: 'done' }
   | ({ kind: 'error' } & Failure)
   | { kind: 'abort' }
 export type SessionAction = Base & SessionUpdate
@@ -48,6 +48,7 @@ export function sessionReducer(
           kind: 'requesting',
           generation,
           source: event.source,
+          direction: event.direction,
           truncated: event.truncated,
           raw: '',
           meta: null,
@@ -65,11 +66,7 @@ export function sessionReducer(
     case 'text':
       return { ...state, kind: 'streaming', raw: state.raw + event.text }
     case 'done':
-      return {
-        ...state,
-        kind: 'done',
-        meta: state.meta && { ...state.meta, direction: event.direction },
-      }
+      return { ...state, kind: 'done' }
     case 'error':
       return {
         ...state,

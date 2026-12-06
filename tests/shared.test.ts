@@ -2,12 +2,9 @@ import { describe, expect, it } from 'vitest'
 import { emptyOutput, parseOutput } from '../src/shared/parser'
 import { segmentDocument, taggedInput } from '../src/shared/segment'
 import { parseSSE, type SSEState } from '../src/shared/sse'
-import {
-  buildPrompt,
-  buildSentencePrompt,
-  decideDirection,
-  fallbackDirection,
-} from '../src/shared/prompts'
+import { buildPrompt, buildSentencePrompt, directionFromText } from '../src/shared/prompts'
+import { channels } from '../src/shared/ipc'
+import { requestSchemas } from '../src/shared/ipc-requests'
 import { defaultSettings } from '../src/shared/settings'
 import { loadSettings } from '../src/shared/settings-schema'
 import { initialSession, sessionReducer } from '../src/shared/session'
@@ -33,10 +30,39 @@ describe('sentence segmentation', () => {
     expect(lines('The meeting was\nmoved to Friday.')).toEqual([
       ['start', ['The meeting was moved to Friday.']],
     ])
-    expect(lines('会議は\n金曜に移った。')).toEqual([['start', ['会議は金曜に移った。']]])
     expect(lines('- a long item that\n  wraps here\n- next')).toEqual([
       ['start', ['- a long item that wraps here']],
       ['newline', ['- next']],
+    ])
+  })
+  it('joins CJK text after a line of at least 20 characters', () => {
+    const short = '日本語の文章が途中で折り返される例です'
+    const long = `${short}が`
+    const next = 'ここで続きます。'
+    expect(lines(`${long}\n${next}`)).toEqual([['start', [`${long}${next}`]]])
+    expect(lines(`${short}\n${next}`)).toEqual([
+      ['start', [short]],
+      ['newline', [next]],
+    ])
+    expect(lines(`${long}\n短い続き\n第２章`)).toEqual([
+      ['start', [`${long}短い続き`]],
+      ['newline', ['第２章']],
+    ])
+    expect(lines(`${long}\nIntroduction`)).toEqual([
+      ['start', [long]],
+      ['newline', ['Introduction']],
+    ])
+  })
+  it('keeps headings and breaks after sentence-ending punctuation', () => {
+    expect(lines('Introduction\nThe meeting was moved.\nplease take note.')).toEqual([
+      ['start', ['Introduction']],
+      ['newline', ['The meeting was moved.']],
+      ['newline', ['please take note.']],
+    ])
+    expect(lines('はじめに\n折り返しの例について説明する文章です。\n次の行です。')).toEqual([
+      ['start', ['はじめに']],
+      ['newline', ['折り返しの例について説明する文章です。']],
+      ['newline', ['次の行です。']],
     ])
   })
   it('keeps every other line break apart from a blank line, and collapses runs of blank lines', () => {
@@ -63,9 +89,8 @@ describe('sentence segmentation', () => {
 })
 describe('output protocol', () => {
   const document = segmentDocument('Hello. How are you?\n\nBye.')
-  const raw = '<<en>ja>>\n[s1] こんにちは。\n[s2] お元気ですか？\n[s3] さようなら。'
+  const raw = '[s1] こんにちは。\n[s2] お元気ですか？\n[s3] さようなら。'
   const expected = {
-    direction: { source: 'en', target: 'ja' },
     sentences: { s1: 'こんにちは。', s2: 'お元気ですか？', s3: 'さようなら。' },
     translation: 'こんにちは。お元気ですか？\n\nさようなら。',
     untagged: false,
@@ -83,82 +108,89 @@ describe('output protocol', () => {
     }
   })
   it('hides an unfinished tag while streaming', () => {
-    expect(parseOutput('<<en>ja>>\n[s1] こんにちは。\n[s', false, document).sentences).toEqual({
+    expect(parseOutput('[s1] こんにちは。\n[s', false, document).sentences).toEqual({
       s1: 'こんにちは。',
     })
-    expect(parseOutput('<<en>', false, document)).toEqual(emptyOutput)
-    expect(parseOutput('<<refused>>', true, document)).toEqual(emptyOutput)
   })
-  it('joins Latin sentences with spaces and gives merged sentences an empty translation', () => {
+  it('hides the refusal marker throughout the stream and at completion', () => {
+    const refusal = '<<refused>>'
+    for (let i = 0; i <= refusal.length; i++) {
+      expect(parseOutput(refusal.slice(0, i), false, document)).toEqual(emptyOutput)
+    }
+    expect(parseOutput(refusal, true, document)).toEqual(emptyOutput)
+  })
+  it('joins individually tagged English sentences with spaces', () => {
     const ja = segmentDocument('今日は晴れ。明日は雨。散歩しよう。')
     expect(
-      parseOutput('<<ja>en>>\n[s1-s2] Sunny today, rain tomorrow.\n[s3] Let us walk.', true, ja),
+      parseOutput('[s1] Sunny today.\n[s2] Rain tomorrow.\n[s3] Let us walk.', true, ja),
     ).toMatchObject({
-      sentences: { s1: 'Sunny today, rain tomorrow.', s2: '', s3: 'Let us walk.' },
-      translation: 'Sunny today, rain tomorrow. Let us walk.',
+      sentences: { s1: 'Sunny today.', s2: 'Rain tomorrow.', s3: 'Let us walk.' },
+      translation: 'Sunny today. Rain tomorrow. Let us walk.',
+    })
+  })
+  it('treats ranges as untagged text', () => {
+    const range = '[s1-s10000000] こんにちは。'
+    expect(parseOutput(range, true, document)).toEqual({
+      sentences: {},
+      translation: range,
+      untagged: true,
+    })
+    expect(parseOutput('[s1-s2] こんにちは。\n[s3] さようなら。', true, document)).toEqual({
+      sentences: { s3: 'さようなら。' },
+      translation: 'さようなら。',
+      untagged: false,
     })
   })
   it('copies the source line breaks into the assembled translation', () => {
     const source = segmentDocument('One.\nTwo.\n\nThree.\nFour.')
     expect(
-      parseOutput('<<en>ja>>\n[s1] 一。\n[s2] 二。\n[s3] 三。\n[s4] 四。', true, source)
-        .translation,
+      parseOutput('[s1] 一。\n[s2] 二。\n[s3] 三。\n[s4] 四。', true, source).translation,
     ).toBe('一。\n二。\n\n三。\n四。')
-    expect(parseOutput('<<en>ja>>\n[s1] 一。\n[s4] 四。', true, source).translation).toBe(
-      '一。\n\n四。',
-    )
+    expect(parseOutput('[s1] 一。\n[s4] 四。', true, source).translation).toBe('一。\n\n四。')
   })
-  it('falls back to the whole reply when the model ignores the ids, and tolerates a mangled header', () => {
-    expect(parseOutput('<<enja>>\nこんにちは。お元気ですか？', true, document)).toEqual({
-      direction: null,
+  it('falls back to the whole reply when the model ignores the ids', () => {
+    const reply = 'こんにちは。お元気ですか？'
+    expect(parseOutput(reply, true, document)).toEqual({
       sentences: {},
-      translation: 'こんにちは。お元気ですか？',
+      translation: reply,
       untagged: true,
     })
     expect(parseOutput('[s1] 一行目\n続き', true, document).sentences.s1).toBe('一行目\n続き')
   })
+  it('treats the old direction header as plain text', () => {
+    const reply = '<<en>ja>>\nこんにちは。'
+    expect(parseOutput(reply, true, document)).toEqual({
+      sentences: {},
+      translation: reply,
+      untagged: true,
+    })
+  })
 })
-it('decides direction only when sufficiently confident', () => {
-  expect(decideDirection('こんにちは', defaultSettings, { language: 'ja', confidence: 1 })).toEqual(
-    { source: 'ja', target: 'en' },
-  )
-  expect(decideDirection('hello', defaultSettings, { language: 'en', confidence: 0.9 })).toEqual({
-    source: 'en',
-    target: 'ja',
-  })
-  expect(decideDirection('hi', defaultSettings, { language: 'en', confidence: 1 })).toBeNull()
-  expect(decideDirection('hello', defaultSettings, { language: 'en', confidence: 0.89 })).toBeNull()
+it('translates text containing kana or kanji into English', () => {
+  for (const input of ['はい', 'ネコ', 'ｶﾅ', '猫', '𠮷', 'Open 設定']) {
+    expect(directionFromText(input)).toEqual({ source: 'ja', target: 'en' })
+  }
 })
-it('guesses a direction for the label from script, then detection, then English', () => {
-  expect(fallbackDirection('ephemeral', defaultSettings, null)).toEqual({
-    source: 'en',
-    target: 'ja',
-  })
-  expect(fallbackDirection('はい', defaultSettings, null)).toEqual({ source: 'ja', target: 'en' })
-  expect(
-    fallbackDirection('Bonjour', defaultSettings, { language: 'fr', confidence: 0.4 }),
-  ).toEqual({
-    source: 'fr',
-    target: 'ja',
-  })
+it('translates other text into Japanese', () => {
+  for (const input of ['hi', 'English text.', '“42!”', 'Bonjour']) {
+    expect(directionFromText(input)).toEqual({ source: 'en', target: 'ja' })
+  }
 })
 it('uses the word or prose instructions and asks for one line per sentence id', () => {
-  const prompt = buildPrompt('good morning', defaultSettings, { source: 'en', target: 'ja' })
+  const prompt = buildPrompt('good morning', { source: 'en', target: 'ja' })
   expect(prompt).toContain('Translate from en into ja.')
-  expect(prompt).toContain('[sN]')
+  expect(prompt).toContain('exactly one "[sN] translation" line per source sentence')
   expect(prompt).toContain('Give the single best equivalent')
-  expect(buildPrompt('hi', defaultSettings, null)).toContain('Detect the source language.')
+  expect(prompt).not.toContain('<<source>target>>')
+  expect(prompt).not.toContain('[sN-sM]')
   for (const input of ['This is a sentence.', 'hello '.repeat(100)]) {
-    expect(buildPrompt(input, defaultSettings, null)).toContain(
+    expect(buildPrompt(input, { source: 'en', target: 'ja' })).toContain(
       'Use a natural, faithful translation.',
     )
   }
 })
 it('validates complete settings and falls back safely', () => {
   expect(loadSettings({ ...defaultSettings, sendKey: 'wrong' })).toEqual(defaultSettings)
-  expect(loadSettings({ ...defaultSettings, yourLanguage: '../../secret' })).toEqual(
-    defaultSettings,
-  )
   expect(loadSettings({ ...defaultSettings, appearance: 'dark' }).appearance).toBe('dark')
 })
 it('reduces sessions, ignores stale generations and terminal events', () => {
@@ -166,6 +198,7 @@ it('reduces sessions, ignores stale generations and terminal events', () => {
     kind: 'input',
     generation: 2,
     source: 'hello',
+    direction: { source: 'en', target: 'ja' },
     truncated: false,
   })
   expect(sessionReducer(requesting, { kind: 'text', generation: 1, text: 'old' })).toEqual(
@@ -178,7 +211,6 @@ it('reduces sessions, ignores stale generations and terminal events', () => {
   const done = {
     kind: 'done',
     generation: 2,
-    direction: { source: 'en', target: 'ja' },
   } satisfies Parameters<typeof sessionReducer>[1]
   expect(sessionReducer(aborted, done)).toBe(aborted)
   const error = sessionReducer(requesting, {
@@ -202,16 +234,37 @@ it('parses SSE split at every character with comments, CRLF and multiline data',
   }
 })
 it('aborts capture before text is available and drops its delayed response', () => {
+  const input = {
+    kind: 'input',
+    generation: 1,
+    source: 'stale',
+    direction: { source: 'en', target: 'ja' },
+    truncated: false,
+  } satisfies Parameters<typeof sessionReducer>[1]
   const capturing = sessionReducer(initialSession, { kind: 'capture', generation: 1 })
   const aborted = sessionReducer(capturing, { kind: 'abort', generation: 1 })
   expect(aborted.kind).toBe('capture-aborted')
-  expect(
-    sessionReducer(aborted, { kind: 'input', generation: 1, source: 'stale', truncated: false }),
-  ).toBe(aborted)
+  expect(sessionReducer(aborted, input)).toBe(aborted)
   const next = sessionReducer(aborted, { kind: 'capture', generation: 2 })
-  expect(
-    sessionReducer(next, { kind: 'input', generation: 1, source: 'stale', truncated: false }),
-  ).toEqual(next)
+  expect(sessionReducer(next, input)).toEqual(next)
+})
+
+it('validates sentence requests in both English and Japanese directions', () => {
+  const schema = requestSchemas[channels.sentence]
+  const request = { id: 1, text: 'hello', before: [], after: [] }
+  for (const direction of [
+    { source: 'en', target: 'ja' },
+    { source: 'ja', target: 'en' },
+  ]) {
+    expect(schema.parse({ ...request, direction }).direction).toEqual(direction)
+  }
+  for (const direction of [
+    { source: 'fr', target: 'ja' },
+    { source: 'en', target: 'ja-JP' },
+    { source: 'en', target: 'en' },
+  ]) {
+    expect(schema.safeParse({ ...request, direction }).success).toBe(false)
+  }
 })
 
 describe('sentence retranslation prompt', () => {

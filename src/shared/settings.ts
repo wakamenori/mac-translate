@@ -9,8 +9,6 @@ import type {
 export type Settings = z.infer<typeof settingsSchema>
 export const defaultSettings: Settings = {
   shortcuts: { quick: 'Command+U', open: 'Command+Control+J' },
-  yourLanguage: 'ja',
-  translationLanguage: 'en',
   sendKey: 'mod-enter',
   launchAtLogin: false,
   appearance: 'system',
@@ -26,8 +24,6 @@ export function applySettingsPatch(settings: Settings, patch: SettingsPatch = {}
       quick: patch.shortcuts?.quick ?? settings.shortcuts.quick,
       open: patch.shortcuts?.open ?? settings.shortcuts.open,
     },
-    yourLanguage: patch.yourLanguage ?? settings.yourLanguage,
-    translationLanguage: patch.translationLanguage ?? settings.translationLanguage,
     sendKey: patch.sendKey ?? settings.sendKey,
     launchAtLogin: patch.launchAtLogin ?? settings.launchAtLogin,
     appearance: patch.appearance ?? settings.appearance,

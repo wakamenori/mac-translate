@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { parseSSE, type SSEState } from '../shared/sse'
-import type { Meta, Direction } from '../shared/session'
+import type { Meta } from '../shared/session'
 import type { Provider } from './settings'
 const config = {
   groq: {
@@ -58,7 +58,6 @@ export class ProviderService {
   async translate(args: {
     input: string
     system: string
-    direction: Direction | null
     signal: AbortSignal
     hooks: ProviderHooks
   }) {
@@ -67,7 +66,7 @@ export class ProviderService {
     let emitted = false
     const run = async (provider: Provider, fallback: boolean) => {
       const model = config[provider].model
-      args.hooks.meta({ direction: args.direction, model, fallback })
+      args.hooks.meta({ model, fallback })
       const response = await this.call(
         provider,
         args.system,

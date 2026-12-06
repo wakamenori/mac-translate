@@ -49,7 +49,6 @@ require('node:child_process').spawn = (file) => {
   helper.stdin.on('data', async (data) => {
     const { id, op } = JSON.parse(data)
     let result
-    if (op === 'detectLanguage') result = { language: 'en', confidence: 1 }
     if (op === 'permissions') result = { accessibility: true, postEvent: true }
     if (op === 'copySelection') {
       captureStarted = true
@@ -100,7 +99,7 @@ app.whenReady().then(() => {
     if (source === 'Incomplete response.') return new Response(sse('partial'))
     if (source === 'Fallback request.' || source === 'hi') {
       const text = source === 'hi' ? '[s1] やあ' : '[s1] 訳文 https://example.com/test'
-      return new Response(sse('<<en>ja>>\n' + text) + 'data: [DONE]\n\n')
+      return new Response(sse(text) + 'data: [DONE]\n\n')
     }
     return new Response(
       new ReadableStream({
@@ -197,10 +196,11 @@ app.once('browser-window-created', (_event, win) => {
       await start('hi')
       await waitState('done')
       await waitText('やあ')
-      assert.deepEqual((await get()).meta.direction, { source: 'en', target: 'ja' })
+      if (!legacyBridgeBuild)
+        assert.deepEqual((await get()).direction, { source: 'en', target: 'ja' })
 
       const burst = await openStream('Burst response.')
-      burst.write('<<en>', 'ja>>\n')
+      burst.write('[s1')
       await js(`
         globalThis.firstOutput = new Promise(resolve => {
           const started = performance.now()
@@ -213,7 +213,7 @@ app.once('browser-window-created', (_event, win) => {
         })
         true
       `)
-      burst.write('First', ...Array(512).fill('.'))
+      burst.write('] First', ...Array(512).fill('.'))
       const firstOutputMs = await js('firstOutput')
       console.log(`First useful output during 513-token burst: ${firstOutputMs.toFixed(1)} ms`)
       assert.ok(firstOutputMs < 100, 'first useful output entered the 100 ms throttle')
@@ -238,7 +238,7 @@ app.once('browser-window-created', (_event, win) => {
       )
 
       const between = await openStream('Two escapes.')
-      between.write('<<en>ja>>\nFirst')
+      between.write('[s1] First')
       await waitText('First')
       const firstEscape = await escape()
       between.write(' update')

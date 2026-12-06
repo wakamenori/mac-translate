@@ -43,11 +43,12 @@ const child = spawn(join(root, 'resources/bin/yakusu-helper'), { timeout: 8_000 
 const exited = once(child, 'exit')
 exited.catch(() => {})
 
+let changeRequest
 const stdin = new Writable({
   write(chunk, _encoding, callback) {
     const request = JSON.parse(chunk.toString())
-    if (request.text === 'invalid-id') request.id = String(request.id)
-    if (request.text === 'invalid-result') request.op = 'unknown'
+    changeRequest?.(request)
+    changeRequest = undefined
     child.stdin.write(JSON.stringify(request) + '\n', callback)
   },
 })
@@ -60,21 +61,21 @@ const client = new HelperClient({
 })
 
 try {
-  const [permissions, frontmost, english, japanese, empty] = await Promise.all([
+  const [permissions, frontmost] = await Promise.all([
     client.request('permissions'),
     client.request('frontmost'),
-    client.request('detectLanguage', 'This is a simple English sentence for language recognition.'),
-    client.request('detectLanguage', 'これは言語の認識をテストするための日本語の文章です。'),
-    client.request('detectLanguage'),
   ])
   console.log('permissions', JSON.stringify(permissions))
   console.log('frontmost', JSON.stringify(frontmost))
-  assert.equal(english.language, 'en')
-  assert.equal(japanese.language, 'ja')
-  assert.deepEqual(empty, { language: null, confidence: 0 })
 
-  await assert.rejects(client.request('frontmost', 'invalid-id', 100), /helper-timeout/)
-  await assert.rejects(client.request('frontmost', 'invalid-result'), /bundleId/)
+  changeRequest = (request) => {
+    request.id = String(request.id)
+  }
+  await assert.rejects(client.request('frontmost', 100), /helper-timeout/)
+  changeRequest = (request) => {
+    request.op = 'unknown'
+  }
+  await assert.rejects(client.request('frontmost'), /bundleId/)
   await client.request('frontmost')
   child.stdin.end()
   assert.deepEqual(await exited, [0, null])

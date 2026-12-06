@@ -16,9 +16,9 @@ import {
   segmentDocument,
   type LineBreak,
 } from '../../shared/segment'
-import type { Direction } from '../../shared/session'
+import type { Direction } from '../../shared/ipc-requests'
 import type { Settings } from '../../shared/settings'
-import { isEnglish, languageName } from './language'
+import { languageNames } from './language'
 
 export type Side = 'source' | 'target'
 type Pair = Record<Side, string>
@@ -214,7 +214,7 @@ export function BilingualEditor({
 }: {
   source: string
   output: ParsedOutput
-  direction: Direction | null
+  direction: Direction
   busy: boolean
   sendKey: SendKey
   handle: RefObject<EditorHandle | null>
@@ -268,15 +268,14 @@ export function BilingualEditor({
     [],
   )
 
-  const translationFirst = isEnglish(direction?.target) && !isEnglish(direction?.source)
-  const columns: Side[] = translationFirst ? ['target', 'source'] : ['source', 'target']
-  const editable = !busy && direction !== null
+  const columns: Side[] = direction.source === 'en' ? ['source', 'target'] : ['target', 'source']
+  const editable = !busy
 
   const reflect = async (id: string) => {
     const draft = drafts[id]
     const index = sentences.findIndex((sentence) => sentence.id === id)
     const sentence = sentences[index]
-    if (!draft || !sentence || !direction) return
+    if (!draft || !sentence) return
     const text = draft.text.trim()
     const target = other[draft.side]
     const previous = { source: sentence.source, target: sentence.target }
@@ -296,10 +295,7 @@ export function BilingualEditor({
     const result = await window.yakusu
       .translateSentence({
         id: request,
-        direction:
-          draft.side === 'source'
-            ? direction
-            : { source: direction.target, target: direction.source },
+        direction: { source: direction[draft.side], target: direction[target] },
         text,
         before: context(sentences.slice(Math.max(0, index - 2), index)),
         after: context(sentences.slice(index + 1, index + 3)),
@@ -434,9 +430,9 @@ export function BilingualEditor({
       .map((s) => s.id)
     const error = dirty.map((id) => errors[id]).find(Boolean)
     const pending = busy && side === 'target' && !line.sentences.some((s) => s.target)
-    const toward = direction ? languageName(direction[other[side]]) : ''
+    const toward = languageNames[direction[other[side]]]
     return (
-      <div className={`pair-cell ${side}`} lang={direction?.[side] ?? undefined} key={side}>
+      <div className={`pair-cell ${side}`} lang={direction[side]} key={side}>
         <div className="cell-text">{parts}</div>
         {pending && <span className="pending-line" aria-hidden="true" />}
         {dirty.length > 0 && (
@@ -471,9 +467,7 @@ export function BilingualEditor({
       <div className="pair parallel-head">
         {columns.map((side) => (
           <div className="column-head" key={side}>
-            <span>
-              {direction ? languageName(direction[side]) : side === 'source' ? '原文' : '訳'}
-            </span>
+            <span>{languageNames[direction[side]]}</span>
             <button
               className="column-copy"
               title="この列をコピー"

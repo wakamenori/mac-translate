@@ -1,21 +1,18 @@
-import type { Direction } from './session'
 import { joinText, lineSeparator, type LineBreak, type SourceDocument } from './segment'
 export type ParsedOutput = {
-  direction: Direction | null
   sentences: Record<string, string>
   translation: string
   untagged: boolean
 }
 
 export const emptyOutput: ParsedOutput = {
-  direction: null,
   sentences: {},
   translation: '',
   untagged: false,
 }
-const tagged = /^\[s(\d+)(?:\s*[-–]\s*s?(\d+))?\]\s?(.*)$/
+const tagged = /^\[s(\d+)\]\s?(.*)$/
 const unfinishedTag = /^\[[^\]]*$/
-const headerEnvelope = /^<<.*>>\s*$/
+const refusal = '<<refused>>'
 const breakRank = { start: 0, newline: 1, blank: 2 } satisfies Record<LineBreak, number>
 
 function assemble(document: SourceDocument, sentences: Record<string, string>) {
@@ -34,24 +31,14 @@ function assemble(document: SourceDocument, sentences: Record<string, string>) {
   return out
 }
 
-// Models drift from the contract: the header loses its inner ">", or the ids go missing altogether.
 export function parseOutput(
   raw: string,
   complete: boolean,
   document: SourceDocument,
 ): ParsedOutput {
-  let text = raw.replace(/\r\n/g, '\n')
-  let direction: Direction | null = null
-  if (text.startsWith('<<refused>>')) return emptyOutput
-  if (text === '<' || text.startsWith('<<')) {
-    const end = text.indexOf('\n')
-    if (end < 0 && !complete) return emptyOutput
-    const line = end < 0 ? text : text.slice(0, end)
-    const header = /^<<([\w-]+)>([\w-]+)>>\s*$/.exec(line)
-    if (header?.[1] && header[2]) direction = { source: header[1], target: header[2] }
-    if (header || headerEnvelope.test(line)) text = end < 0 ? '' : text.slice(end + 1)
-  }
-  const lines = text.split('\n')
+  const content = raw.trimStart()
+  if (content.startsWith(refusal) || (!complete && refusal.startsWith(content))) return emptyOutput
+  const lines = raw.replace(/\r\n/g, '\n').split('\n')
   if (!complete && unfinishedTag.test(lines[lines.length - 1] ?? '')) lines.pop()
   const sentences: Record<string, string> = {}
   const untaggedLines: string[] = []
@@ -59,17 +46,14 @@ export function parseOutput(
   for (const line of lines.map((l) => l.trimEnd())) {
     const match = tagged.exec(line.trimStart())
     if (match?.[1]) {
-      const first = Number(match[1])
-      const last = match[2] ? Number(match[2]) : first
-      current = `s${first}`
-      sentences[current] = match[3] ?? ''
-      for (let n = first + 1; n <= last; n++) sentences[`s${n}`] = ''
+      current = `s${match[1]}`
+      sentences[current] = match[2] ?? ''
     } else if (current && line.trim()) sentences[current] += '\n' + line.trim()
     else if (!current) untaggedLines.push(line)
   }
   if (current === null) {
     const translation = untaggedLines.join('\n').trim()
-    return { direction, sentences, translation, untagged: Boolean(translation) }
+    return { sentences, translation, untagged: Boolean(translation) }
   }
-  return { direction, sentences, translation: assemble(document, sentences), untagged: false }
+  return { sentences, translation: assemble(document, sentences), untagged: false }
 }

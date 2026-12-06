@@ -142,7 +142,7 @@ export class SettingsStore {
       for (const provider of providers) {
         const key = keys[provider]
         if (key === undefined) continue
-        if (key === '') {
+        if (key === null) {
           delete encryptedKeys[provider]
           delete unlocked[provider]
           continue

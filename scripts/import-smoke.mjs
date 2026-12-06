@@ -44,11 +44,8 @@ function runElectron({ profile, snapshotPath, root }) {
     })
     child.stdin.on('data', (data) => {
       const { id, op } = JSON.parse(data)
-      assert.ok(op === 'permissions' || op === 'detectLanguage')
-      const result =
-        op === 'permissions'
-          ? { accessibility: false, postEvent: false }
-          : { language: 'en', confidence: 1 }
+      assert.equal(op, 'permissions')
+      const result = { accessibility: false, postEvent: false }
       child.stdout.write(JSON.stringify({ id, result }) + '\n')
     })
     return child
@@ -181,13 +178,16 @@ async function withGUI(args, inspect) {
 
 try {
   mkdirSync(profile)
-  const legacySettings = {
+  const preferences = {
     appearance: 'dark',
     sendKey: 'enter',
     launchAtLogin: true,
+    shortcuts: { quick: 'Command+U', open: 'Command+Alt+Shift+F12' },
+  }
+  const legacySettings = {
+    ...preferences,
     yourLanguage: 'pt-BR',
     translationLanguage: 'en',
-    shortcuts: { quick: 'Command+U', open: 'Command+Alt+Shift+F12' },
     keys: { groq: false, openai: true },
   }
   writeFileSync(join(profile, 'settings.json'), JSON.stringify(legacySettings))
@@ -201,7 +201,6 @@ try {
   const seeded = run('--seed-legacy')
   assert.equal(seeded.status, 0, seeded.stderr)
 
-  const { keys: _legacyFlags, ...preferences } = legacySettings
   await withGUI([], ({ snapshot, loginAttempts, decryptVerified }) => {
     assert.deepEqual(snapshot.settings, preferences)
     assert.deepEqual(snapshot.keys, { groq: true, openai: false })
