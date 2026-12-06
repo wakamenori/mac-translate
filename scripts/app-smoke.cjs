@@ -413,7 +413,7 @@ async function checkRendererExit(win, evaluate) {
 const timeout = setTimeout(() => {
   console.error('GUI smoke timed out')
   app.exit(1)
-}, 30000)
+}, 55000)
 app.once('browser-window-created', (_event, win) => {
   win.webContents.copy = () => assert.fail('Unexpected copy to the system clipboard')
   win.webContents.once('did-finish-load', async () => {

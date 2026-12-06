@@ -24,6 +24,8 @@ export class TranslationState {
   private firstOutput = false
   private awaitingDisplayRead = false
   private cachedDisplay = initialDisplay
+  private submissions = new Map<string, number>()
+  private submissionCount = 0
 
   constructor(private emit: (event: AppEvent) => void) {}
 
@@ -65,6 +67,8 @@ export class TranslationState {
     if (!('lines' in state) || !this.apply({ kind: 'edit', ...request })) return
     const text = request.text.trim()
     if (!text) return
+    const submission = ++this.submissionCount
+    this.submissions.set(request.sentenceId, submission)
     const side = request.side
     const target = otherSide[side]
     const sentences = state.lines
@@ -78,11 +82,16 @@ export class TranslationState {
     return {
       id: request.generation,
       signal: this.controller.signal,
+      submission,
       text,
       direction: { source: state.direction[side], target: state.direction[target] },
       before: context(sentences.slice(Math.max(0, index - 2), index)),
       after: context(sentences.slice(index + 1, index + 3)),
     }
+  }
+
+  isLatestEdit(sentenceId: string, submission: number) {
+    return this.submissions.get(sentenceId) === submission
   }
 
   undo(request: IPCRequest<typeof channels.undo>) {
