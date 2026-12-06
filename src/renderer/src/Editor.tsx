@@ -522,7 +522,7 @@ export function DraftEditor({
     />
   )
   return (
-    <div className="parallel draft">
+    <div className="parallel">
       <div className="pair parallel-head">
         <div className="column-head">
           <span>英語</span>

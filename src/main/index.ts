@@ -115,7 +115,7 @@ function begin(start: SessionStart, started = performance.now()) {
   trace = current
   return { ...request, current }
 }
-function bringForward(clear = false) {
+function bringForward() {
   if (window.isDestroyed()) return
   ensureOnScreen()
   if (window.isMinimized()) window.restore()
@@ -123,7 +123,7 @@ function bringForward(clear = false) {
   app.focus({ steal: true })
   window.focus()
   mark('windowShown')
-  emit({ kind: 'focusInput', clear })
+  emit({ kind: 'focusInput' })
 }
 function ensureOnScreen() {
   if (window.isDestroyed()) return
@@ -260,13 +260,22 @@ async function quickTranslate() {
   } else {
     translation.update(context, { kind: 'reset' })
     finish('capture-' + result.reason, context.current)
-    bringForward(true)
+    bringForward()
     if (result.reason === 'no-permission') {
       await refreshPermissions()
       if (translation.isCurrent(context)) emit({ kind: 'openSettings' })
     }
   }
 }
+const providerFailureMessages = {
+  keys: 'APIキーを設定すると翻訳できます',
+  refused: 'この内容は翻訳できませんでした',
+  truncated: '通信が途中で切れました。もう一度お試しください',
+  network: '接続できませんでした。少し待ってお試しください',
+  api: '接続できませんでした。少し待ってお試しください',
+} satisfies Record<ProviderError['code'], string>
+const sentenceRefusalMessage = 'この文は翻訳できませんでした'
+
 async function translate(source: string, capture?: TranslationRequest & { current: Trace }) {
   const started = performance.now()
   const chars = Array.from(source)
@@ -289,12 +298,12 @@ async function translate(source: string, capture?: TranslationRequest & { curren
       : null
   if (!translation.isCurrent(context)) return
   const direction = decideDirection(input, settings, detection)
-  const prompt = buildPrompt(input, settings, direction)
+  const system = buildPrompt(input, settings, direction)
   current.inputChars = input.length
   try {
     await provider.translate({
       input: taggedInput(segmentDocument(input)),
-      system: prompt.system,
+      system,
       direction,
       signal,
       hooks: {
@@ -320,17 +329,9 @@ async function translate(source: string, capture?: TranslationRequest & { curren
   } catch (error) {
     if (!translation.isCurrent(context)) return
     const code = error instanceof ProviderError ? error.code : 'network'
-    const message =
-      code === 'keys'
-        ? 'APIキーを設定すると翻訳できます'
-        : code === 'refused'
-          ? 'この内容は翻訳できませんでした'
-          : code === 'truncated'
-            ? '通信が途中で切れました。もう一度お試しください'
-            : '接続できませんでした。少し待ってお試しください'
     translation.update(context, {
       kind: 'error',
-      message,
+      message: providerFailureMessages[code],
       retryable: code !== 'refused',
       missingKeys: code === 'keys',
     })
@@ -370,13 +371,6 @@ async function copyText(text = translation.completeOutput()?.translation) {
   await clipboard.writeText(text)
   emit({ kind: 'copied' })
 }
-const sentenceFailure = {
-  keys: 'APIキーを設定すると翻訳できます',
-  refused: 'この文は翻訳できませんでした',
-  truncated: '通信が途中で切れました。もう一度お試しください',
-  network: '接続できませんでした。少し待ってお試しください',
-  api: '接続できませんでした。少し待ってお試しください',
-} satisfies Record<ProviderError['code'], string>
 async function translateSentence(
   request: IPCRequest<typeof channels.sentence>,
 ): Promise<SentenceResult> {
@@ -401,11 +395,14 @@ async function translateSentence(
   } catch (error) {
     const code = error instanceof ProviderError ? error.code : 'network'
     log('sentence-' + code)
-    return { ok: false, message: sentenceFailure[code] }
+    return {
+      ok: false,
+      message: code === 'refused' ? sentenceRefusalMessage : providerFailureMessages[code],
+    }
   }
   const result = text.trim()
   if (!result || result.startsWith('<<refused>>'))
-    return { ok: false, message: sentenceFailure.refused }
+    return { ok: false, message: sentenceRefusalMessage }
   return { ok: true, text: result }
 }
 function syncLoginItem() {
@@ -509,7 +506,7 @@ async function createWindow() {
   })
   window.on('focus', () => {
     provider.warm()
-    emit({ kind: 'focusInput', clear: false })
+    emit({ kind: 'focusInput' })
     void refreshPermissions()
       .then(() => emit({ kind: 'settings' }))
       .catch(() => log('permission-refresh-failed'))
