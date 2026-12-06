@@ -248,6 +248,10 @@ export function App() {
           lastEscape.current = { generation: state.generation, time }
         }
       }
+      if (event.metaKey && event.key.toLowerCase() === 'n' && 'source' in latest.current) {
+        event.preventDefault()
+        startOver()
+      }
       if (
         event.metaKey &&
         event.key.toLowerCase() === 'c' &&
@@ -261,6 +265,10 @@ export function App() {
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
   }, [settingsOpen])
+  const startOver = () => {
+    editor.current = null
+    submit('')
+  }
   const submit = (text: string) => {
     void window.yakusu
       .startTranslation(text)
@@ -307,6 +315,12 @@ export function App() {
           )}
         </div>
         <div className="header-actions">
+          {'source' in session && (
+            <button className="header-btn" title="新しい文章を入力 ⌘N" onClick={startOver}>
+              <span>新しい文章</span>
+              <kbd className="kbd">⌘N</kbd>
+            </button>
+          )}
           <button
             className="header-btn"
             title="訳文をコピー ⌘C"

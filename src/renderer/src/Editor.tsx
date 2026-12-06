@@ -488,6 +488,9 @@ export function DraftEditor({
   const field = (lang: 'en' | 'ja', placeholder: string) => (
     <textarea
       ref={lang === 'en' ? firstInput : undefined}
+      onFocus={(event) => {
+        firstInput.current = event.currentTarget
+      }}
       className="draft-input"
       lang={lang}
       autoFocus={lang === 'en'}

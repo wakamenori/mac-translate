@@ -489,6 +489,9 @@ app.once('browser-window-created', (_event, win) => {
           'document.querySelector(".pair-cell.target .cell-text")?.textContent === "確認しました https://example.com/test" && document.querySelector(".pair-cell.source .cell-text")?.textContent === "test"',
         ),
       )
+      await click(evaluate, 'button[title="新しい文章を入力 ⌘N"]')
+      await waitUntil(() => evaluate('!!document.querySelector(".draft-input")'))
+      assert.equal((await get()).translation.kind, 'idle')
       await evaluate('window.yakusu.startTranslation("disconnect")')
       await waitUntil(async () => (await get()).translation.kind === 'error')
       assert.equal((await get()).translation.source, 'disconnect')
