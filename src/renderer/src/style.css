@@ -81,10 +81,6 @@ body {
 button,
 input,
 textarea,
-select {
-  font: inherit;
-}
-
 button {
   appearance: none;
   border: 0;
@@ -114,10 +110,6 @@ button,
 textarea,
 input,
 select,
-a {
-  -webkit-app-region: no-drag;
-}
-
 h1,
 h2,
 p {
@@ -125,6 +117,7 @@ p {
 }
 
 a {
+  -webkit-app-region: no-drag;
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -772,6 +765,7 @@ a:hover {
 }
 
 select {
+  font: inherit;
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--line);

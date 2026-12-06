@@ -274,7 +274,10 @@ const providerFailureMessages = {
   network: '接続できませんでした。少し待ってお試しください',
   api: '接続できませんでした。少し待ってお試しください',
 } satisfies Record<ProviderError['code'], string>
-const sentenceRefusalMessage = 'この文は翻訳できませんでした'
+const sentenceFailureMessages = {
+  ...providerFailureMessages,
+  refused: 'この文は翻訳できませんでした',
+}
 
 async function translate(source: string, capture?: TranslationRequest & { current: Trace }) {
   const started = performance.now()
@@ -395,14 +398,11 @@ async function translateSentence(
   } catch (error) {
     const code = error instanceof ProviderError ? error.code : 'network'
     log('sentence-' + code)
-    return {
-      ok: false,
-      message: code === 'refused' ? sentenceRefusalMessage : providerFailureMessages[code],
-    }
+    return { ok: false, message: sentenceFailureMessages[code] }
   }
   const result = text.trim()
   if (!result || result.startsWith('<<refused>>'))
-    return { ok: false, message: sentenceRefusalMessage }
+    return { ok: false, message: sentenceFailureMessages.refused }
   return { ok: true, text: result }
 }
 function syncLoginItem() {

@@ -1,7 +1,7 @@
 {
   "name": "yakusu",
   "version": "0.1.0",
-  "description": "このMacで使う、翻訳と短い解説",
+  "description": "英語と日本語を左右に並べて編集できる、macOS向けの翻訳アプリ",
   "main": "out/main/index.js",
   "author": "Yakusu",
   "license": "UNLICENSED",
