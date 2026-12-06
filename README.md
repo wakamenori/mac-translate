@@ -99,7 +99,7 @@ open "$app" --args "--user-data-dir=$profile"
 
 `settings.json`と`keys.enc.json`を使っていた場合は、新しい形式へ移行します。移行に失敗した場合は旧ファイルから引き続き設定を読み込み、次回起動時に保存を再試行します。ログイン時の起動は、設定を保存した後にmacOSへ反映します。反映できなかった場合は設定画面に表示し、次回起動時に再試行します。
 
-トレースは1セッション1行です。`times`はショートカット処理または送信処理の開始からのmsで、`captureStart`、`captureEnd`、`windowShown`、`requestSent`、`responseHeaders`、`firstToken`、`done`を記録します。該当しない段階の項目はありません。モデル、文字数、結果コードも記録します。原文、訳文、APIキーは記録しません。`firstToken`はモデルのヘッダーを含む最初の本文トークンで、最初に表示された訳文の時刻とは異なります。
+トレースは1セッション1行です。`times`はショートカット処理または送信処理の開始からのmsで、`captureStart`、`captureEnd`、`windowShown`、`requestSent`、`responseHeaders`、`firstToken`、`done`を記録します。該当しない段階の項目はありません。モデル、文字数、結果コードも記録します。原文、訳文、APIキーは記録しません。`firstToken`は文番号タグを含む最初の本文トークンで、最初に表示された訳文の時刻とは異なります。
 
 ```sh
 YAKUSU_TRACE=1 YAKUSU_SHORTCUT='Command+Shift+Y' npm run dev
