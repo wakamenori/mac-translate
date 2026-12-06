@@ -85,28 +85,6 @@ ipcMain.handle = (channel, callback) =>
     return result
   })
 
-const word = 'test'
-const dictionaryResponse = (term, meaning) =>
-  Response.json({
-    choices: [
-      {
-        message: {
-          content: JSON.stringify({
-            term,
-            meaning,
-            phonetic: '',
-            partOfSpeech: '',
-            example: '',
-            exampleTranslation: '',
-            synonyms: [],
-          }),
-        },
-      },
-    ],
-  })
-const lookup = deferred()
-let lookupStarted = false
-let lookupSignal
 const streams = new Map()
 const requests = []
 const encode = new TextEncoder()
@@ -116,20 +94,15 @@ app.whenReady().then(() => {
   session.defaultSession.fetch = async (url, init) => {
     assert.match(url, /^https:\/\/api\.(openai|groq)\.com\//)
     const { stream, messages } = JSON.parse(init.body)
-    const source = messages[1].content
+    assert.equal(stream, true)
+    // The app tags each source sentence "[sN] "; fixtures match on the plain text.
+    const source = messages[1].content.replace(/^\[s\d+\] /gm, '')
     requests.push({ source, url })
-    if (!stream && source === word) {
-      lookupStarted = true
-      lookupSignal = init.signal
-      return lookup.promise
-    }
-    if (!stream && source === 'hi') return dictionaryResponse(source, 'あいさつ')
-    if (!stream) throw new Error('unexpected dictionary request')
     if (source === 'Fallback request.' && url.includes('groq'))
       return new Response('', { status: 429 })
     if (source === 'Incomplete response.') return new Response(sse('partial'))
-    if (source === 'Fallback request.' || source === 'hi' || source === word) {
-      const text = source === 'hi' ? 'やあ' : '訳文 https://example.com/test\n---\n- 短い解説'
+    if (source === 'Fallback request.' || source === 'hi') {
+      const text = source === 'hi' ? '[s1] やあ' : '[s1] 訳文 https://example.com/test'
       return new Response(sse('<<en>ja>>\n' + text) + 'data: [DONE]\n\n')
     }
     return new Response(
@@ -183,15 +156,18 @@ app.once('browser-window-created', (_event, win) => {
       )
     const get = async () => {
       const next = await call('getApp', 'app:get')
-      return next.translation ?? { ...next.session, dictionary: next.keyPhrase }
+      return next.translation ?? next.session
     }
     const start = (source) => call('startTranslation', 'translation:start', source)
     const openStream = async (source) => {
       await start(source)
       return waitUntil(source, () => streams.get(source))
     }
-    const text = () => js('document.querySelector(".translation")?.textContent')
-    const draft = () => js('document.querySelector("textarea")?.value')
+    const text = () =>
+      js(
+        '[...document.querySelectorAll(".pair-cell.target")].map((cell) => cell.textContent).join("\\n") || undefined',
+      )
+    const draft = () => js('document.querySelector(".pair-cell.source")?.textContent')
     const escape = () =>
       js(
         'document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); performance.now()',
@@ -214,12 +190,8 @@ app.once('browser-window-created', (_event, win) => {
       await waitText('訳文 https://example.com/test')
       assert.equal((await get()).meta.fallback, true)
       assert.equal(
-        await js('document.querySelector(".translation a").href'),
+        await js('document.querySelector(".pair-cell.target a").href'),
         'https://example.com/test',
-      )
-      assert.equal(
-        await js('document.querySelector(".explanation li .note-text").textContent'),
-        '短い解説',
       )
       await copy()
       assert.equal(copied, '訳文 https://example.com/test')
@@ -230,9 +202,6 @@ app.once('browser-window-created', (_event, win) => {
       await waitState('done')
       await waitText('やあ')
       assert.deepEqual((await get()).meta.direction, { source: 'en', target: 'ja' })
-      await waitUntil('successful dictionary result', () =>
-        js('document.querySelector(".dict-meaning")?.textContent === "あいさつ"'),
-      )
 
       const burst = await openStream('Burst response.')
       burst.write('<<en>', 'ja>>\n')
@@ -240,7 +209,7 @@ app.once('browser-window-created', (_event, win) => {
         globalThis.firstOutput = new Promise(resolve => {
           const started = performance.now()
           const observer = new MutationObserver(() => {
-            if (!document.querySelector(".translation")?.textContent) return
+            if (!document.querySelector(".pair-cell.target")?.textContent) return
             observer.disconnect()
             resolve(performance.now() - started)
           })
@@ -291,27 +260,6 @@ app.once('browser-window-created', (_event, win) => {
         await waitState('aborted')
         assert.equal(await text(), 'First update')
       }
-
-      await start(word)
-      await waitUntil('dictionary provider', () => lookupStarted)
-      await waitUntil('dictionary loading view', () =>
-        js('document.querySelector(".dict-section")?.textContent.includes("調べています")'),
-      )
-      if (baseline) await abort((await get()).generation)
-      else {
-        await escape()
-        await escape()
-      }
-      await waitUntil('dictionary signal aborted', () => lookupSignal.aborted)
-      lookup.resolve(dictionaryResponse(word, 'Late dictionary result'))
-      if (baseline)
-        await waitUntil(
-          'stale dictionary result',
-          async () => (await get()).dictionary?.kind === 'ready',
-        )
-      await delay(40)
-      check('Dictionary result discarded after abort', (await get()).dictionary?.kind === 'idle')
-      if (!baseline) assert.equal(await js('document.querySelector(".dict-section")'), null)
 
       const old = await openStream('Older request.')
       const latest = await openStream('Newest request.')
@@ -381,7 +329,7 @@ app.once('browser-window-created', (_event, win) => {
       if (!baseline)
         await waitUntil('done notification before hydration', () =>
           js(
-            'document.querySelector("main")?.getAttribute("aria-busy") === "false" && document.querySelector(".translation")?.textContent === "Hydrated result"',
+            'document.querySelector("main")?.getAttribute("aria-busy") === "false" && document.querySelector(".pair-cell.target")?.textContent === "Hydrated result"',
           ),
         )
       hydration = undefined

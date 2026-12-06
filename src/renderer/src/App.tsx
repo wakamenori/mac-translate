@@ -2,7 +2,9 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { atom, useAtom } from 'jotai'
 import type { AppSettings, AppSnapshot, Bridge, AppEvent } from '../../shared/ipc'
 import { canAbort, initialDisplay, type TranslationDisplay } from '../../shared/session'
-import type { ParsedOutput } from '../../shared/parser'
+import { emptyOutput } from '../../shared/parser'
+import { BilingualEditor, DraftEditor, type EditorHandle, type Side } from './Editor'
+import { languageName } from './language'
 import {
   applySettingsPatch,
   defaultSettings,
@@ -16,17 +18,7 @@ declare global {
     yakusu: Bridge
   }
 }
-const emptyOutput: ParsedOutput = { direction: null, translation: '', explanation: [] }
 const settingsAtom = atom<Settings>(defaultSettings)
-const inputAtom = atom('')
-const displayLanguage = new Intl.DisplayNames(['ja'], { type: 'language' })
-function languageName(code: string) {
-  try {
-    return displayLanguage.of(code) ?? code
-  } catch {
-    return code
-  }
-}
 const languages = [
   'ja',
   'en',
@@ -84,70 +76,16 @@ function Icon({ name, size = 15 }: { name: 'settings' | 'copy' | 'close'; size?:
     </svg>
   )
 }
-function FadeText({ text }: { text: string }) {
-  const [segments, setSegments] = useState<{ start: number; end: number; at: number }[]>([])
-  const previous = useRef('')
-  useLayoutEffect(() => {
-    const old = previous.current
-    if (text === old) return
-    const next = {
-      start: text.startsWith(old) ? old.length : 0,
-      end: text.length,
-      at: performance.now(),
-    }
-    setSegments((parts) => (text.startsWith(old) ? [...parts, next] : [next]))
-    previous.current = text
-  }, [text])
-  const spans = (start: number, end: number) =>
-    segments.flatMap((segment) => {
-      const a = Math.max(start, segment.start),
-        b = Math.min(end, segment.end)
-      return a < b
-        ? [
-            <span
-              className="new-text"
-              style={{ animationDelay: `-${Math.min(200, performance.now() - segment.at)}ms` }}
-              key={segment.start}
-            >
-              {text.slice(a, b)}
-            </span>,
-          ]
-        : []
-    })
-  const nodes = []
-  let offset = 0
-  for (const match of text.matchAll(/https?:\/\/[^\s<>]+/g)) {
-    const start = match.index
-    if (start > offset) nodes.push(<span key={offset}>{spans(offset, start)}</span>)
-    const url = match[0]
-    nodes.push(
-      <a
-        key={start}
-        href={url}
-        onClick={(event) => {
-          event.preventDefault()
-          void window.yakusu.openLink(url).catch(() => console.warn('open-link-failed'))
-        }}
-      >
-        {spans(start, start + url.length)}
-      </a>,
-    )
-    offset = start + url.length
-  }
-  if (offset < text.length) nodes.push(<span key={offset}>{spans(offset, text.length)}</span>)
-  return <>{nodes}</>
-}
-
 export function App() {
   const [session, setSession] = useState(initialDisplay)
   const [settings, setSettings] = useAtom(settingsAtom)
-  const [input, setInput] = useAtom(inputAtom)
   const [snapshot, setSnapshot] = useState<AppSettings | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [visible, setVisible] = useState(!document.hidden)
   const [connectionError, setConnectionError] = useState('')
-  const textarea = useRef<HTMLTextAreaElement>(null)
+  const draftInput = useRef<HTMLTextAreaElement>(null)
+  const editor = useRef<EditorHandle | null>(null)
   const latest = useRef(initialDisplay)
   const published = useRef(initialDisplay)
   const lastEscape = useRef<{ generation: number; time: number } | null>(null)
@@ -155,7 +93,6 @@ export function App() {
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const parsed = 'output' in session ? session.output : emptyOutput
-  const phrase = session.kind === 'done' ? session.dictionary : null
   const direction = parsed.direction ?? ('meta' in session ? session.meta?.direction : null)
   const busy =
     session.kind === 'capturing' || session.kind === 'requesting' || session.kind === 'streaming'
@@ -170,8 +107,6 @@ export function App() {
     if (document.hidden || next === previous) return
     published.current = next
     setSession(next)
-    if ('source' in next && (next.generation !== previous.generation || !('source' in previous)))
-      setInput(next.source)
     if (next.generation !== previous.generation) {
       if (copyTimer.current) clearTimeout(copyTimer.current)
       copyTimer.current = null
@@ -224,11 +159,12 @@ export function App() {
         case 'shortcutRecordingEnded':
           break
         case 'focusInput':
-          if (event.clear) {
-            setInput('')
-            textarea.current?.setSelectionRange(0, 0)
-          }
-          textarea.current?.focus({ preventScroll: true })
+          draftInput.current?.focus({ preventScroll: true })
+          break
+        case 'copy':
+          copy()
+          break
+        case 'sentence':
           break
         case 'selection':
           void window.yakusu
@@ -251,7 +187,7 @@ export function App() {
       } else {
         fetchDisplay()
         publish()
-        textarea.current?.focus({ preventScroll: true })
+        draftInput.current?.focus({ preventScroll: true })
       }
     }
     document.addEventListener('visibilitychange', visibility)
@@ -262,12 +198,6 @@ export function App() {
       if (copyTimer.current) clearTimeout(copyTimer.current)
     }
   }, [])
-  useLayoutEffect(() => {
-    const el = textarea.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(112, Math.max(22, el.scrollHeight))}px`
-  }, [input])
   useEffect(() => {
     document.documentElement.dataset.appearance = settings.appearance
   }, [settings.appearance])
@@ -277,10 +207,11 @@ export function App() {
   useEffect(() => {
     lastEscape.current = null
   }, [settingsOpen])
-  const copy = () => {
-    if (!parsed.translation) return
+  const copy = (side: Side = 'target') => {
+    const text = editor.current?.text(side)
+    if (!text) return
     void window.yakusu
-      .copyTranslation()
+      .copyTranslation(text)
       .then(() => {
         setCopied(true)
         if (copyTimer.current) clearTimeout(copyTimer.current)
@@ -321,7 +252,7 @@ export function App() {
         event.metaKey &&
         event.key.toLowerCase() === 'c' &&
         !selectedText() &&
-        parsed.translation
+        editor.current?.text('target')
       ) {
         event.preventDefault()
         copy()
@@ -329,30 +260,11 @@ export function App() {
     }
     document.addEventListener('keydown', keydown)
     return () => document.removeEventListener('keydown', keydown)
-  }, [parsed.translation, settingsOpen])
+  }, [settingsOpen])
   const submit = (text: string) => {
     void window.yakusu
       .startTranslation(text)
       .catch(() => setConnectionError('送信できませんでした'))
-  }
-  const translateText = (text: string) => {
-    if (!text.trim()) return
-    setInput(text)
-    submit(text)
-  }
-  const send = () => {
-    if (input.trim()) submit(input)
-  }
-  const submitKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing || event.key !== 'Enter') return
-    if (
-      settings.sendKey === 'enter'
-        ? !event.shiftKey && !event.altKey && !event.ctrlKey
-        : event.metaKey
-    ) {
-      event.preventDefault()
-      send()
-    }
   }
   const sendShortcutLabel = settings.sendKey === 'enter' ? 'Enter' : '⌘↵'
   const quickShortcutLabel = formatShortcut(snapshot?.shortcuts.quick.accelerator ?? 'Command+U')
@@ -400,7 +312,7 @@ export function App() {
             title="訳文をコピー ⌘C"
             aria-label="訳文をコピー"
             disabled={!parsed.translation}
-            onClick={copy}
+            onClick={() => copy()}
           >
             <Icon name="copy" size={14} />
             <span>コピー</span>
@@ -421,32 +333,6 @@ export function App() {
         <div className={`progress-bar ${busy ? 'active' : ''}`} />
       </div>
 
-      <section className="source-strip" aria-label="翻訳する文章">
-        <span className="source-tag">原文</span>
-        <textarea
-          ref={textarea}
-          id="source"
-          className="source-input"
-          rows={1}
-          autoFocus
-          value={input}
-          onChange={(event) => setInput(event.target.value)}
-          onKeyDown={submitKey}
-          placeholder={`ここに直接入力して翻訳 (${sendShortcutLabel})…`}
-          spellCheck={false}
-        />
-        <button
-          className="translate-btn"
-          title="翻訳する"
-          aria-label="翻訳する"
-          disabled={!input.trim()}
-          onClick={send}
-        >
-          <span>翻訳</span>
-          <kbd className="kbd">{sendShortcutLabel}</kbd>
-        </button>
-      </section>
-
       {missingPermissions && (
         <button className="permission-banner" onClick={() => setSettingsOpen(true)}>
           選択した文章をショートカットで翻訳するには、アクセシビリティ権限を許可してください →
@@ -460,101 +346,32 @@ export function App() {
           </p>
         )}
 
-        {session.kind === 'idle' ? (
-          <div className="empty">
-            <div className="empty-mark" aria-hidden="true">
-              訳
+        {!('source' in session) ? (
+          session.kind !== 'capturing' && (
+            <div className="reading-flow">
+              <DraftEditor sendKey={settings.sendKey} onSubmit={submit} firstInput={draftInput} />
+              <p className="draft-hint">
+                ほかのアプリで文章を選んで <kbd className="kbd">{quickShortcutLabel}</kbd>{' '}
+                を押しても翻訳できます
+              </p>
             </div>
-            <h1>ことばを、すっと。</h1>
-            <p>
-              上部に文章を入力するか、ほかのアプリで
-              <br />
-              テキストを選んでショートカットを押してください。
-            </p>
-            <kbd className="empty-kbd">{quickShortcutLabel}</kbd>
-          </div>
+          )
         ) : (
           <div className="reading-flow" key={session.generation}>
             {'truncated' in session && session.truncated && (
               <p className="notice">10,000字を超えたため、先頭の部分を翻訳しています</p>
             )}
 
-            <div className="translation-block">
-              <div className="translation" lang={direction?.target}>
-                <FadeText text={parsed.translation} />
-              </div>
-              {!parsed.translation && busy && (
-                <div className="skeleton-lines" aria-hidden="true">
-                  <div className="skeleton-line" />
-                  <div className="skeleton-line short" />
-                </div>
-              )}
-            </div>
-
-            {parsed.explanation.length > 0 && (
-              <section className="notes-section" aria-label="注釈・ニュアンス">
-                <h2 className="notes-title">注釈・ニュアンス</h2>
-                <ul className="explanation">
-                  {parsed.explanation.map((line, index) => (
-                    <li key={index}>
-                      <span className="note-num" aria-hidden="true">
-                        {String(index + 1).padStart(2, '0')}
-                      </span>
-                      <span className="note-text">
-                        <FadeText text={line} />
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            {phrase && phrase.kind !== 'idle' && (
-              <section className="dict-section" aria-label="キーフレーズ">
-                {phrase.kind === 'loading' ? (
-                  <p className="muted small">キーフレーズを調べています…</p>
-                ) : phrase.kind === 'failed' ? (
-                  <p className="muted small">{phrase.message}</p>
-                ) : (
-                  <>
-                    <div className="dict-head">
-                      <span className="dict-word">{phrase.value.term}</span>
-                      {phrase.value.phonetic && (
-                        <span className="dict-ipa">{phrase.value.phonetic}</span>
-                      )}
-                      {phrase.value.partOfSpeech && (
-                        <span className="dict-pos">{phrase.value.partOfSpeech}</span>
-                      )}
-                    </div>
-                    <p className="dict-meaning">{phrase.value.meaning}</p>
-                    {phrase.value.example && (
-                      <div className="dict-example">
-                        <div>{phrase.value.example}</div>
-                        {phrase.value.exampleTranslation && (
-                          <div className="dict-example-ja">{phrase.value.exampleTranslation}</div>
-                        )}
-                      </div>
-                    )}
-                    {phrase.value.synonyms.length > 0 && (
-                      <div className="dict-synonyms">
-                        <span className="dict-syn-label">類語</span>
-                        {phrase.value.synonyms.map((syn, idx) => (
-                          <span key={syn} className="dict-syn-item">
-                            {idx > 0 && (
-                              <span className="dict-syn-sep" aria-hidden="true">
-                                ·
-                              </span>
-                            )}
-                            <button className="syn-btn" onClick={() => translateText(syn)}>
-                              {syn}
-                            </button>
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </>
-                )}
-              </section>
+            {'source' in session && (
+              <BilingualEditor
+                source={session.source}
+                output={parsed}
+                direction={direction ?? null}
+                busy={busy}
+                sendKey={settings.sendKey}
+                handle={editor}
+                onCopy={copy}
+              />
             )}
 
             {session.kind === 'error' && (
@@ -591,7 +408,7 @@ export function App() {
           ) : session.kind === 'aborted' || session.kind === 'capture-aborted' ? (
             <span className="footer-status">中断しました</span>
           ) : session.kind === 'done' && parsed.translation ? (
-            <button className="footer-copy-btn" onClick={copy}>
+            <button className="footer-copy-btn" onClick={() => copy()}>
               <span>コピー</span>
               <kbd className="kbd">⌘C</kbd>
             </button>
@@ -608,7 +425,11 @@ export function App() {
               <kbd className="kbd">Esc ×2</kbd>
             </button>
           ) : (
-            <span className="footer-hint">上部を編集してそのまま再翻訳できます</span>
+            <span className="footer-hint">
+              {'source' in session
+                ? `文を直して ${sendShortcutLabel} で反対側に反映 · Esc で取り消し`
+                : `入力して ${sendShortcutLabel} で翻訳`}
+            </span>
           )}
         </div>
       </footer>
@@ -624,7 +445,7 @@ export function App() {
           snapshot={{ ...snapshot, settings }}
           onClose={() => {
             setSettingsOpen(false)
-            textarea.current?.focus({ preventScroll: true })
+            draftInput.current?.focus({ preventScroll: true })
           }}
           onSave={applySnapshot}
         />

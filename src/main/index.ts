@@ -20,7 +20,13 @@ import { z } from 'zod'
 import { HelperClient } from './helper'
 import { SettingsStore } from './settings'
 import { ProviderError, ProviderService } from './provider'
-import { buildPrompt, decideDirection, guessDirection, inputKind } from '../shared/prompts'
+import {
+  buildPrompt,
+  buildSentencePrompt,
+  decideDirection,
+  guessDirection,
+} from '../shared/prompts'
+import { segmentDocument, taggedInput } from '../shared/segment'
 import type { SessionStart } from '../shared/session'
 import { TranslationState, type TranslationRequest } from './translation-state'
 import {
@@ -29,6 +35,7 @@ import {
   type AppSnapshot,
   type IPCResponse,
   type RequestChannel,
+  type SentenceResult,
 } from '../shared/ipc'
 import { requestSchemas, type IPCRequest } from '../shared/ipc-requests'
 import type { ShortcutStatus, Permissions } from '../shared/settings'
@@ -288,7 +295,7 @@ async function translate(source: string, capture?: TranslationRequest & { curren
   current.inputChars = input.length
   try {
     await provider.translate({
-      input,
+      input: taggedInput(segmentDocument(input)),
       system: prompt.system,
       direction,
       signal,
@@ -307,24 +314,11 @@ async function translate(source: string, capture?: TranslationRequest & { curren
     if (!translation.isCurrent(context)) return
     const parsed = translation.completeOutput()
     if (!parsed?.translation) throw new ProviderError('refused')
-    const lookup = inputKind(input) === 'word'
     translation.update(context, {
       kind: 'done',
-      lookup,
       direction: parsed.direction ?? direction ?? guessDirection(input, settings, detection),
     })
     finish('done', current)
-    if (lookup) {
-      try {
-        const value = await provider.keyPhrase(input, settings, signal)
-        translation.update(context, { kind: 'dictionary', result: { kind: 'ready', value } })
-      } catch {
-        translation.update(context, {
-          kind: 'dictionary',
-          result: { kind: 'failed', message: 'キーフレーズを取得できませんでした' },
-        })
-      }
-    }
   } catch (error) {
     if (!translation.isCurrent(context)) return
     const code = error instanceof ProviderError ? error.code : 'network'
@@ -373,12 +367,48 @@ function handleRequest<K extends RequestChannel>(
     return callback(request.data)
   })
 }
-async function copyTranslation() {
-  const text = translation.completeOutput()?.translation
-  if (text) {
-    await clipboard.writeText(text)
-    emit({ kind: 'copied' })
+async function copyText(text = translation.completeOutput()?.translation) {
+  if (!text) return
+  await clipboard.writeText(text)
+  emit({ kind: 'copied' })
+}
+const sentenceFailure = {
+  keys: 'APIキーを設定すると翻訳できます',
+  refused: 'この文は翻訳できませんでした',
+  truncated: '通信が途中で切れました。もう一度お試しください',
+  network: '接続できませんでした。少し待ってお試しください',
+  api: '接続できませんでした。少し待ってお試しください',
+} satisfies Record<ProviderError['code'], string>
+async function translateSentence(
+  request: IPCRequest<typeof channels.sentence>,
+): Promise<SentenceResult> {
+  const prompt = buildSentencePrompt(request)
+  let text = ''
+  try {
+    await provider.translate({
+      input: prompt.input,
+      system: prompt.system,
+      direction: request.direction,
+      signal: new AbortController().signal,
+      hooks: {
+        meta: () => {},
+        mark: () => {},
+        text: (chunk) => {
+          text += chunk
+          if (!'<<refused>>'.startsWith(text.trim()))
+            emit({ kind: 'sentence', id: request.id, text: text.trim() })
+        },
+      },
+    })
+  } catch (error) {
+    const code = error instanceof ProviderError ? error.code : 'network'
+    log('sentence-' + code)
+    return { ok: false, message: sentenceFailure[code] }
   }
+  const result = text.trim()
+  if (!result || result.startsWith('<<refused>>'))
+    return { ok: false, message: sentenceFailure.refused }
+  return { ok: true, text: result }
 }
 function syncLoginItem() {
   const options = { args: ['--autostart'] }
@@ -422,7 +452,8 @@ function setupIPC() {
   })
   handleRequest(channels.display, () => translation.display())
   handleRequest(channels.abort, (generation) => abort(generation))
-  handleRequest(channels.copy, () => copyTranslation())
+  handleRequest(channels.copy, (text) => copyText(text))
+  handleRequest(channels.sentence, (request) => translateSentence(request))
   handleRequest(channels.permissions, () =>
     shell.openExternal(
       'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
@@ -436,7 +467,7 @@ function setupIPC() {
 const boundsSchema = z.object({
   x: z.number(),
   y: z.number(),
-  width: z.number().min(640),
+  width: z.number().min(900),
   height: z.number().min(580),
 })
 function saveWindowBounds() {
@@ -445,7 +476,7 @@ function saveWindowBounds() {
   }).catch(() => log('window-bounds-save-failed'))
 }
 async function createWindow() {
-  let bounds = { width: 700, height: 640 }
+  let bounds = { width: 1100, height: 760 }
   try {
     bounds = boundsSchema.parse(JSON.parse(await readFile(join(userData, 'window.json'), 'utf8')))
   } catch {
@@ -453,7 +484,7 @@ async function createWindow() {
   }
   window = new BrowserWindow({
     ...bounds,
-    minWidth: 640,
+    minWidth: 900,
     minHeight: 580,
     show: false,
     fullscreenable: false,
@@ -595,7 +626,7 @@ async function main() {
               void ownSelection()
                 .then((text) => {
                   if (text) return window.webContents.copy()
-                  return copyTranslation()
+                  emit({ kind: 'copy' })
                 })
                 .catch(() => log('menu-copy-failed'))
             },

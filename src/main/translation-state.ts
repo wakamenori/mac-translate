@@ -1,4 +1,5 @@
-import { hasBulletLines, parseOutput } from '../shared/parser'
+import { parseOutput } from '../shared/parser'
+import { segmentDocument, type SourceDocument } from '../shared/segment'
 import {
   canAbort,
   initialDisplay,
@@ -17,7 +18,7 @@ export class TranslationState {
   private state = initialSession
   private revision = 0
   private controller = new AbortController()
-  private sourceHasBullets = false
+  private document: SourceDocument = { lines: [] }
   private firstOutput = false
   private pending = false
   private cachedDisplay = initialDisplay
@@ -53,7 +54,7 @@ export class TranslationState {
   }
 
   completeOutput() {
-    return 'raw' in this.state ? parseOutput(this.state.raw, true, this.sourceHasBullets) : null
+    return 'raw' in this.state ? parseOutput(this.state.raw, true, this.document) : null
   }
 
   display(): TranslationDisplay {
@@ -65,7 +66,7 @@ export class TranslationState {
       const output = parseOutput(
         raw,
         state.kind !== 'requesting' && state.kind !== 'streaming',
-        this.sourceHasBullets,
+        this.document,
       )
       this.cachedDisplay = { ...view, output, revision: this.revision }
     } else {
@@ -80,7 +81,7 @@ export class TranslationState {
     if (next === previous) return
     this.state = next
     this.revision++
-    if (action.kind === 'input') this.sourceHasBullets = hasBulletLines(action.source)
+    if (action.kind === 'input') this.document = segmentDocument(action.source)
 
     if (action.kind !== 'text' || !this.firstOutput) {
       const display = this.display()
