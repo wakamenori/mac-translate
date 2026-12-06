@@ -65,10 +65,10 @@ export class TranslationState {
   edit(request: IPCRequest<typeof channels.sentence>) {
     const state = this.state
     if (!('lines' in state) || !this.apply({ kind: 'edit', ...request })) return
-    const text = request.text.trim()
-    if (!text) return
     const submission = ++this.submissionCount
     this.submissions.set(request.sentenceId, submission)
+    const text = request.text.trim()
+    if (!text) return
     const side = request.side
     const target = otherSide[side]
     const sentences = state.lines
@@ -82,6 +82,7 @@ export class TranslationState {
     return {
       id: request.generation,
       signal: this.controller.signal,
+      sentenceId: request.sentenceId,
       submission,
       text,
       direction: { source: state.direction[side], target: state.direction[target] },
@@ -90,12 +91,14 @@ export class TranslationState {
     }
   }
 
-  isLatestEdit(sentenceId: string, submission: number) {
-    return this.submissions.get(sentenceId) === submission
+  restoresCancelledDraft(edit: { id: number; sentenceId: string; submission: number }) {
+    return (
+      edit.id === this.state.generation && this.submissions.get(edit.sentenceId) === edit.submission
+    )
   }
 
   undo(request: IPCRequest<typeof channels.undo>) {
-    this.apply({ kind: 'undo', ...request })
+    if (this.apply({ kind: 'undo', ...request })) this.submissions.delete(request.sentenceId)
   }
 
   editFailed(sentenceId: string) {
