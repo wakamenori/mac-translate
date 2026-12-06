@@ -1,18 +1,12 @@
-import type { z } from 'zod'
-import type { keyPhraseSchema } from './keyphrase-schema'
 import type { ParsedOutput } from './parser'
 
 export type Direction = { source: string; target: string }
 export type Meta = { direction: Direction | null; model: string; fallback: boolean }
-export type KeyPhrase = z.infer<typeof keyPhraseSchema>
-type DictionaryResult = { kind: 'ready'; value: KeyPhrase } | { kind: 'failed'; message: string }
-type Dictionary = { kind: 'idle' } | { kind: 'loading' } | DictionaryResult
 type Failure = { message: string; retryable: boolean; missingKeys: boolean }
 type Input = { source: string; truncated: boolean }
 type Base = { generation: number }
 type InputStage = Input & { meta: Meta | null } & (
-    | { kind: 'requesting' | 'streaming' | 'aborted' }
-    | { kind: 'done'; dictionary: Dictionary }
+    | { kind: 'requesting' | 'streaming' | 'aborted' | 'done' }
     | ({ kind: 'error' } & Failure)
   )
 type EmptyStage = { kind: 'idle' | 'capturing' | 'capture-aborted' }
@@ -28,8 +22,7 @@ export type SessionUpdate =
   | SessionStart
   | { kind: 'meta'; meta: Meta }
   | { kind: 'text'; text: string }
-  | { kind: 'done'; lookup: boolean; direction: Direction }
-  | { kind: 'dictionary'; result: DictionaryResult }
+  | { kind: 'done'; direction: Direction }
   | ({ kind: 'error' } & Failure)
   | { kind: 'abort' }
 export type SessionAction = Base & SessionUpdate
@@ -38,12 +31,7 @@ export const initialSession: TranslationSession = { kind: 'idle', generation: 0 
 export const initialDisplay: TranslationDisplay = { ...initialSession, revision: 0 }
 
 export function canAbort(state: TranslationSession | TranslationDisplay) {
-  return (
-    state.kind === 'capturing' ||
-    state.kind === 'requesting' ||
-    state.kind === 'streaming' ||
-    (state.kind === 'done' && state.dictionary.kind === 'loading')
-  )
+  return state.kind === 'capturing' || state.kind === 'requesting' || state.kind === 'streaming'
 }
 
 export function sessionReducer(
@@ -70,10 +58,6 @@ export function sessionReducer(
     return generation > state.generation || fromCapture ? { kind: 'idle', generation } : state
   if (generation !== state.generation) return state
   if (fromCapture && event.kind === 'abort') return { kind: 'capture-aborted', generation }
-  if (state.kind === 'done' && state.dictionary.kind === 'loading') {
-    if (event.kind === 'abort') return { ...state, dictionary: { kind: 'idle' } }
-    if (event.kind === 'dictionary') return { ...state, dictionary: event.result }
-  }
   if (state.kind !== 'requesting' && state.kind !== 'streaming') return state
   switch (event.kind) {
     case 'meta':
@@ -84,7 +68,6 @@ export function sessionReducer(
       return {
         ...state,
         kind: 'done',
-        dictionary: { kind: event.lookup ? 'loading' : 'idle' },
         meta: state.meta && { ...state.meta, direction: event.direction },
       }
     case 'error':
@@ -97,7 +80,5 @@ export function sessionReducer(
       }
     case 'abort':
       return { ...state, kind: 'aborted' }
-    case 'dictionary':
-      return state
   }
 }

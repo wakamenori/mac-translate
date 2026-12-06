@@ -116,8 +116,7 @@ require('node:child_process').spawn = (file) => {
 }
 let failGroq = true
 let finishSlowResponse
-const output =
-  '<<en>ja>>\n確認しました https://example.com/test\n---\n- 短い解説です\n- 自然な表現です'
+const output = '<<en>ja>>\n[s1] 確認しました https://example.com/test'
 const data = (text) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`
 const fakeFetch = async (url, init) => {
   assert.ok(
@@ -128,30 +127,20 @@ const fakeFetch = async (url, init) => {
   )
   assert.equal(init.method, 'POST')
   const body = JSON.parse(init.body)
-  const input = body.messages[1].content
+  const sentence = /(?:^|\n)Translate:\n([\s\S]*)$/.exec(body.messages[1].content)
+  if (sentence) {
+    calls.push({ url, stream: body.stream })
+    return new Response(data('編集訳 ' + sentence[1]) + 'data: [DONE]\n\n')
+  }
+  const tagged = body.messages[1].content
+  assert.match(tagged, /^\[s1\] /)
+  const input = tagged.replace(/^\[s\d+\] /gm, '')
   calls.push({ url, stream: body.stream })
   if (failGroq && url.includes('groq')) {
     failGroq = false
     return new Response('', { status: 429 })
   }
-  if (!body.stream)
-    return Response.json({
-      choices: [
-        {
-          message: {
-            content: JSON.stringify({
-              term: 'test',
-              phonetic: '/test/',
-              partOfSpeech: '名詞',
-              meaning: 'テスト',
-              example: 'A test.',
-              exampleTranslation: 'テストです。',
-              synonyms: ['trial'],
-            }),
-          },
-        },
-      ],
-    })
+  assert.equal(body.stream, true)
   if (input === 'disconnect') return new Response(data('partial'))
   if (input === 'slow')
     return new Response(
@@ -198,6 +187,7 @@ async function checkRequestBoundary(win, evaluate) {
     'setShortcutRecording',
     'startTranslation',
     'subscribe',
+    'translateSentence',
   ])
   const before = await evaluate('window.yakusu.getApp()')
   const persisted = readFileSync(snapshotPath, 'utf8')
@@ -234,6 +224,11 @@ async function checkRequestBoundary(win, evaluate) {
     ['translation:abort', -1],
     ['translation:abort', 0.5],
     ['translation:copy', 1],
+    ['translation:sentence', { id: 1 }],
+    [
+      'translation:sentence',
+      { id: 1, direction: { source: 'en', target: 'ja' }, text: '', before: [], after: [] },
+    ],
     ['permissions:open', 1],
     ['link:open', 'file:///tmp/invalid'],
     ['link:open', 'https:example.com'],
@@ -416,7 +411,7 @@ app.once('browser-window-created', (_event, win) => {
       await waitUntil(() => evaluate('!!document.querySelector("textarea")'))
       assert.equal(await evaluate('document.title'), 'Yakusu')
       assert.equal(win.isFullScreenable(), false)
-      assert.deepEqual(win.getMinimumSize(), [640, 580])
+      assert.deepEqual(win.getMinimumSize(), [900, 580])
       await checkRecording(win, evaluate)
       await evaluate('document.querySelector("button[aria-label=設定]").click(); true')
       await waitUntil(() => evaluate('!!document.querySelector(".settings-panel")'))
@@ -435,15 +430,19 @@ app.once('browser-window-created', (_event, win) => {
       await evaluate('window.yakusu.startTranslation("test")')
       await waitUntil(async () => (await get()).translation.kind === 'done')
       await waitUntil(() =>
-        evaluate('document.querySelector(".translation")?.textContent.includes("確認しました")'),
+        evaluate(
+          'document.querySelector(".pair-cell.target")?.textContent.includes("確認しました")',
+        ),
       )
-      await waitUntil(async () => (await get()).translation.dictionary?.kind === 'ready')
       assert.equal((await get()).translation.meta.fallback, true)
       assert.equal(
-        await evaluate('document.querySelector(".translation a").href'),
+        await evaluate('document.querySelector(".pair-cell.target a").href'),
         'https://example.com/test',
       )
-      assert.equal(await evaluate('document.querySelectorAll(".explanation li").length'), 2)
+      assert.equal(
+        await evaluate('document.querySelectorAll(".pair:not(.parallel-head)").length'),
+        1,
+      )
       await checkRequestBoundary(win, evaluate)
       await evaluate('window.yakusu.openLink("https://example.com/test")')
       await evaluate('window.yakusu.openPermissions()')
@@ -451,9 +450,10 @@ app.once('browser-window-created', (_event, win) => {
         'https://example.com/test',
         'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
       ])
-      await evaluate('window.yakusu.copyTranslation()')
+      await click(evaluate, '.footer-copy-btn')
+      await waitUntil(() => clipboardWrites.length === 1)
       assert.equal(clipboardWrites.at(-1), '確認しました https://example.com/test')
-      await evaluate('document.querySelector("textarea").setSelectionRange(0,0);true')
+      assert.equal(await evaluate('!!document.querySelector("textarea")'), false)
       Menu.getApplicationMenu()
         .items.find((item) => item.label === '編集')
         .submenu.items.find((item) => item.label === 'コピー')
@@ -461,6 +461,37 @@ app.once('browser-window-created', (_event, win) => {
       await waitUntil(() => clipboardWrites.length === 2)
       assert.equal(clipboardWrites.at(-1), '確認しました https://example.com/test')
       await waitUntil(() => evaluate('!!document.querySelector(".copy-toast")'))
+      await evaluate(
+        'document.querySelector(".pair-cell.source .sentence").dispatchEvent(new MouseEvent("mousedown",{bubbles:true,cancelable:true,button:0}));true',
+      )
+      await waitUntil(() =>
+        evaluate('document.querySelector(".sentence[contenteditable]")?.textContent === "test"'),
+      )
+      await evaluate(
+        'document.querySelector(".sentence[contenteditable]").textContent="edited";document.querySelector(".sentence[contenteditable]").dispatchEvent(new Event("input",{bubbles:true}));true',
+      )
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelector(".pair-cell.target .sentence")?.dataset.state === "stale"',
+        ),
+      )
+      await evaluate(
+        'document.querySelector(".sentence[contenteditable]").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",metaKey:true,bubbles:true,cancelable:true}));true',
+      )
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelector(".pair-cell.target .cell-text")?.textContent === "編集訳 edited"',
+        ),
+      )
+      await click(evaluate, '.undo-btn')
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelector(".pair-cell.target .cell-text")?.textContent === "確認しました https://example.com/test" && document.querySelector(".pair-cell.source .cell-text")?.textContent === "test"',
+        ),
+      )
+      await click(evaluate, 'button[title="新しい文章を入力 ⌘N"]')
+      await waitUntil(() => evaluate('!!document.querySelector(".draft-input")'))
+      assert.equal((await get()).translation.kind, 'idle')
       await evaluate('window.yakusu.startTranslation("disconnect")')
       await waitUntil(async () => (await get()).translation.kind === 'error')
       assert.equal((await get()).translation.source, 'disconnect')
@@ -546,7 +577,7 @@ app.once('browser-window-created', (_event, win) => {
 
       assert.deepEqual(unexpectedRequests, [])
       console.log(
-        'GUI smoke passed: shortcut recording, restoration and conflict warning, renderer, IPC validation and sender gating, fallback, key phrase, links, EOF error, abort, generation, draft/caret, atomic settings save, login-item failure, light theme, hide, trace privacy',
+        'GUI smoke passed: shortcut recording, restoration and conflict warning, renderer, IPC validation and sender gating, fallback, sentence rows, links, EOF error, abort, generation, draft/caret, atomic settings save, login-item failure, light theme, hide, trace privacy',
       )
       console.log(`Mock provider POST requests: ${calls.length}. Real provider requests: 0.`)
       clearTimeout(timeout)

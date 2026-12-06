@@ -37,7 +37,7 @@ it('publishes the first useful output immediately, then coalesces unread stream 
   state.update(request, { kind: 'text', text: 'ja>>\n' })
   for (let i = 0; i < 100; i++) state.update(request, { kind: 'text', text: ' ' })
   expect(events).toHaveLength(beforeVisible)
-  state.update(request, { kind: 'text', text: '訳' })
+  state.update(request, { kind: 'text', text: '[s1] 訳' })
   expect(events.at(-1)).toMatchObject({
     kind: 'translation',
     display: { output: { translation: '訳' } },
@@ -51,27 +51,21 @@ it('publishes the first useful output immediately, then coalesces unread stream 
   expect(display).not.toHaveProperty('raw')
   state.update(request, { kind: 'text', text: 'です' })
   expect(events.at(-1)).toEqual({ kind: 'translationPending', revision: display.revision + 1 })
-  state.update(request, { kind: 'done', lookup: false, direction })
+  state.update(request, { kind: 'done', direction })
   expect(events.at(-1)).toMatchObject({
     kind: 'translation',
     display: { kind: 'done', output: { translation: '訳' + '文'.repeat(100) + 'です' } },
   })
 })
 
-it('keeps the completed translation after cancelling its dictionary lookup', () => {
+it('keeps the completed translation, which can no longer be aborted', () => {
   const state = new TranslationState(() => {})
   const request = state.begin({ ...input, source: 'test' })
-  state.update(request, { kind: 'text', text: 'テスト' })
-  state.update(request, { kind: 'done', lookup: true, direction })
-  expect(state.display()).toMatchObject({ kind: 'done', dictionary: { kind: 'loading' } })
-  expect(state.abort(request.id)).toBe(true)
-  const aborted = state.display()
-  state.update(request, { kind: 'dictionary', result: { kind: 'failed', message: 'Late' } })
-  expect(state.display()).toBe(aborted)
-  expect(aborted).toMatchObject({
-    kind: 'done',
-    output: { translation: 'テスト' },
-    dictionary: { kind: 'idle' },
-  })
+  state.update(request, { kind: 'text', text: '<<en>ja>>\n[s1] テスト' })
+  state.update(request, { kind: 'done', direction })
+  const done = state.display()
+  expect(done).toMatchObject({ kind: 'done', output: { sentences: { s1: 'テスト' } } })
+  expect(state.abort(request.id)).toBe(false)
+  expect(state.display()).toBe(done)
   expect(state.completeOutput()?.translation).toBe('テスト')
 })

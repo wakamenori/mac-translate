@@ -25,22 +25,10 @@ function installFakeProvider(scenario) {
       assert.equal(url, 'https://api.groq.com/openai/v1/chat/completions')
       assert.equal(init.headers.Authorization, 'Bearer live-check-fake')
       const request = JSON.parse(init.body)
-      if (!request.stream) {
-        const content = JSON.stringify({
-          term: 'ephemeral',
-          phonetic: '',
-          partOfSpeech: '',
-          meaning: 'short-lived',
-          example: '',
-          exampleTranslation: '',
-          synonyms: [],
-        })
-        return Response.json({ choices: [{ message: { content } }] })
-      }
-
-      if (request.messages[1].content.startsWith('来週の定例')) {
+      assert.equal(request.stream, true)
+      if (request.messages[1].content.startsWith('[s1] 来週の定例')) {
         if (scenario === 'api error') return new Response(null, { status: 503 })
-        if (scenario === 'blank response') return stream('<<ja>en>>\n---\n- Explanation only')
+        if (scenario === 'blank response') return stream('<<ja>en>>\n')
         if (scenario === 'timeout') {
           return new Promise((_, reject) => {
             init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
@@ -48,7 +36,7 @@ function installFakeProvider(scenario) {
         }
       }
       // Every successful case displays identical text, including consecutive cases.
-      return stream('Mock translation\n---\n- Mock explanation')
+      return stream('[s1] Mock translation')
     }
   })
 }
@@ -122,7 +110,6 @@ test('live-check exits according to the required cases', { concurrency: 2 }, asy
           assert.match(stderr, /round=1 case=ja-sentence FAIL /)
         }
         if (name === 'blank response') {
-          assert.deepEqual(failures[0].output.explanation, ['Explanation only'])
           assert.equal(failures[0].dom.translation?.trim() ?? '', '')
         }
         for (const row of rows.filter((row) => !row.failure)) {

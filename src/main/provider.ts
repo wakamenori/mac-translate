@@ -1,9 +1,6 @@
 import { z } from 'zod'
 import { parseSSE, type SSEState } from '../shared/sse'
 import type { Meta, Direction } from '../shared/session'
-import { keyPhraseSchema } from '../shared/keyphrase-schema'
-import { keyPhrasePrompt } from '../shared/prompts'
-import type { Settings } from '../shared/settings'
 import type { Provider } from './settings'
 const config = {
   groq: {
@@ -32,16 +29,6 @@ const chunkSchema = z.object({
     )
     .optional(),
   error: z.unknown().optional(),
-})
-const jsonResponseSchema = z.object({
-  choices: z.array(
-    z.object({
-      message: z.object({
-        content: z.string().nullable(),
-        refusal: z.string().nullable().optional(),
-      }),
-    }),
-  ),
 })
 export class ProviderError extends Error {
   constructor(
@@ -85,7 +72,6 @@ export class ProviderService {
         provider,
         args.system,
         args.input,
-        true,
         args.signal,
         () => args.hooks.mark('requestSent', model),
         () => args.hooks.mark('responseHeaders', model),
@@ -147,36 +133,10 @@ export class ProviderService {
       await run('openai', true)
     }
   }
-  async keyPhrase(input: string, settings: Settings, signal: AbortSignal) {
-    const provider = this.key('groq') ? 'groq' : 'openai'
-    const run = async (p: Provider) => {
-      const response = await this.call(p, keyPhrasePrompt(settings), input, false, signal)
-      const json = jsonResponseSchema.parse(await response.json())
-      const message = json.choices[0]?.message
-      if (message?.refusal || !message?.content) throw new ProviderError('refused')
-      return keyPhraseSchema.parse(JSON.parse(message.content))
-    }
-    try {
-      return await run(provider)
-    } catch (error) {
-      if (
-        signal.aborted ||
-        provider !== 'groq' ||
-        !this.key('openai') ||
-        (error instanceof ProviderError &&
-          error.status >= 400 &&
-          error.status < 500 &&
-          error.status !== 429)
-      )
-        throw error
-      return run('openai')
-    }
-  }
   private async call(
     provider: Provider,
     system: string,
     input: string,
-    stream: boolean,
     signal: AbortSignal,
     sent?: () => void,
     headers?: () => void,
@@ -196,10 +156,9 @@ export class ProviderService {
           { role: 'system', content: system },
           { role: 'user', content: input },
         ],
-        stream,
-        max_completion_tokens: stream ? 65_536 : 700,
+        stream: true,
+        max_completion_tokens: 65_536,
         ...c.extra,
-        ...(!stream ? { response_format: { type: 'json_object' } } : {}),
       }),
     })
     headers?.()

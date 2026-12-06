@@ -99,7 +99,6 @@ const INPUTS = [
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const translationTimeout = 20000
 const renderTimeout = 1000
-const keyPhraseTimeout = 10000
 
 async function withTimeout(promise, ms, message) {
   let timer
@@ -114,19 +113,17 @@ async function withTimeout(promise, ms, message) {
 }
 
 // Serialized and executed in the renderer so firstVisible uses the renderer clock.
-async function checkCase({
-  input,
-  needsKeyPhrase,
-  translationTimeout,
-  renderTimeout,
-  keyPhraseTimeout,
-}) {
+async function checkCase({ input, translationTimeout, renderTimeout }) {
   const get = () => window.yakusu.getTranslationDisplay()
   const previous = await get()
-  const previousTranslation = document.querySelector('.translation')
+  const previousTranslation = document.querySelector('.parallel')
   const translation = () => {
-    const node = document.querySelector('.translation')
-    return node === previousTranslation ? null : (node?.textContent ?? null)
+    const node = document.querySelector('.parallel')
+    if (!node || node === previousTranslation) return null
+    return [...node.querySelectorAll('.pair-cell.target')]
+      .map((cell) => cell.textContent)
+      .filter(Boolean)
+      .join('\n')
   }
   const waitUntil = async (deadline, check) => {
     while (performance.now() < deadline) {
@@ -138,7 +135,6 @@ async function checkCase({
 
   let firstVisible = null
   let session
-  let keyPhrase
   let failure = null
   const started = performance.now()
   const observer = new MutationObserver(() => {
@@ -150,7 +146,6 @@ async function checkCase({
     const state = await get()
     if (state.generation <= previous.generation || state.source !== input) return
     session = state
-    keyPhrase = state.dictionary
   }
 
   try {
@@ -165,7 +160,6 @@ async function checkCase({
     else if (session.kind === 'error') failure = `translation error: ${session.message}`
     else if (session.kind === 'aborted') failure = 'translation aborted'
     else {
-      const phraseDeadline = performance.now() + keyPhraseTimeout
       const rendered = await waitUntil(
         performance.now() + renderTimeout,
         () =>
@@ -174,20 +168,6 @@ async function checkCase({
       )
       if (!rendered) failure = `translation render timed out after ${renderTimeout} ms`
       else if (!translation().trim()) failure = 'empty translation'
-
-      if (!failure && needsKeyPhrase && keyPhrase?.kind === 'loading') {
-        const settled = await waitUntil(phraseDeadline, async () => {
-          await readCase()
-          return keyPhrase?.kind !== 'loading'
-        })
-        if (!settled) failure = `key phrase timed out after ${keyPhraseTimeout} ms`
-      }
-      if (!failure && needsKeyPhrase && keyPhrase?.kind !== 'ready') {
-        failure =
-          keyPhrase?.kind === 'failed'
-            ? `key phrase error: ${keyPhrase.message}`
-            : 'missing key phrase'
-      }
     }
   } finally {
     observer.disconnect()
@@ -196,7 +176,6 @@ async function checkCase({
   return {
     failure,
     firstVisible,
-    keyPhrase,
     generation: session?.generation,
     kind: session?.kind ?? 'pending',
     model: session?.meta?.model,
@@ -207,8 +186,7 @@ async function checkCase({
       direction: document.querySelector('.direction-bar')?.textContent ?? null,
       status: document.querySelector('.footer-status')?.textContent ?? null,
       translation: translation(),
-      bullets: [...document.querySelectorAll('.explanation li')].map((li) => li.textContent),
-      keyPhrase: document.querySelector('.dict-section')?.textContent ?? null,
+      rows: document.querySelectorAll('.pair:not(.parallel-head)').length,
     },
   }
 }
@@ -284,14 +262,8 @@ app.once('browser-window-created', (_event, win) => {
       for (let round = 1; round <= rounds; round++) {
         for (const [name, input] of INPUTS) {
           const label = `round=${round} case=${name}`
-          const args = {
-            input,
-            needsKeyPhrase: name === 'word',
-            translationTimeout,
-            renderTimeout,
-            keyPhraseTimeout,
-          }
-          const caseTimeout = translationTimeout + renderTimeout + keyPhraseTimeout + 4000
+          const args = { input, translationTimeout, renderTimeout }
+          const caseTimeout = translationTimeout + renderTimeout + 4000
           let result
           try {
             result = await withTimeout(
