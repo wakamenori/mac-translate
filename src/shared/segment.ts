@@ -1,5 +1,5 @@
-export type Sentence = { id: string; text: string }
-export type LineBreak = 'start' | 'newline' | 'blank'
+type Sentence = { id: string; text: string }
+type LineBreak = 'start' | 'newline' | 'blank'
 export type Line<T> = { before: LineBreak; sentences: T[] }
 export type SourceDocument = { lines: Line<Sentence>[] }
 
@@ -14,10 +14,11 @@ export const glue = (before: string, after: string): string =>
   hasCjkBoundary(before, after) ? '' : ' '
 
 function joinParts(parts: string[], separator = glue) {
-  return parts.reduce(
-    (text, part) => (part ? (text ? text + separator(text, part) + part : part) : text),
-    '',
-  )
+  let text = ''
+  for (const part of parts) {
+    if (part) text += (text ? separator(text, part) : '') + part
+  }
+  return text
 }
 
 const isHardWrapped = (previous: string, line: string) =>

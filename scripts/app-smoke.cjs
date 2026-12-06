@@ -186,6 +186,7 @@ async function checkRequestBoundary(win, evaluate) {
     'startTranslation',
     'subscribe',
     'translateSentence',
+    'undoSentence',
   ])
   const before = await evaluate('window.yakusu.getApp()')
   const persisted = readFileSync(snapshotPath, 'utf8')
@@ -222,15 +223,23 @@ async function checkRequestBoundary(win, evaluate) {
     ['translation:abort', -1],
     ['translation:abort', 0.5],
     ['translation:copy', 1],
+    ['translation:copy', 'renderer text'],
     ['translation:sentence', { id: 1 }],
     [
       'translation:sentence',
-      { id: 1, direction: { source: 'en', target: 'ja' }, text: '', before: [], after: [] },
+      { generation: before.translation.generation, sentenceId: 's1', side: 'en', text: 'invalid' },
     ],
     [
       'translation:sentence',
-      { id: 1, direction: { source: 'fr', target: 'ja' }, text: 'Bonjour', before: [], after: [] },
+      {
+        generation: before.translation.generation,
+        sentenceId: 's1',
+        side: 'source',
+        text: 'invalid',
+        before: [],
+      },
     ],
+    ['translation:undo', { generation: -1, sentenceId: 's1' }],
     ['permissions:open', 1],
     ['link:open', 'file:///tmp/invalid'],
     ['link:open', 'https:example.com'],
@@ -471,32 +480,99 @@ app.once('browser-window-created', (_event, win) => {
       await waitUntil(() => clipboardWrites.length === 2)
       assert.equal(clipboardWrites.at(-1), '確認しました https://example.com/test')
       await waitUntil(() => evaluate('!!document.querySelector(".copy-toast")'))
-      await evaluate(
-        'document.querySelector(".pair-cell.source .sentence").dispatchEvent(new MouseEvent("mousedown",{bubbles:true,cancelable:true,button:0}));true',
-      )
+      const focusSentence = (side) =>
+        evaluate(`document.querySelector(".pair-cell.${side} .sentence").focus(); true`)
+      const setSentenceDraft = (text) =>
+        evaluate(`{
+          const field = document.querySelector(".sentence[contenteditable]");
+          field.textContent = ${JSON.stringify(text)};
+          field.dispatchEvent(new Event("input", { bubbles: true }));
+          true
+        }`)
+      const pressSentenceKey = (key, metaKey = false) =>
+        evaluate(`document.querySelector(".sentence[contenteditable]").dispatchEvent(
+          new KeyboardEvent("keydown", { key: ${JSON.stringify(key)}, metaKey: ${metaKey}, bubbles: true, cancelable: true })
+        ); true`)
+      await focusSentence('source')
       await waitUntil(() =>
         evaluate('document.querySelector(".sentence[contenteditable]")?.textContent === "test"'),
       )
-      await evaluate(
-        'document.querySelector(".sentence[contenteditable]").textContent="edited";document.querySelector(".sentence[contenteditable]").dispatchEvent(new Event("input",{bubbles:true}));true',
-      )
+      await setSentenceDraft('edited')
       await waitUntil(() =>
         evaluate(
           'document.querySelector(".pair-cell.target .sentence")?.dataset.state === "stale"',
         ),
       )
-      await evaluate(
-        'document.querySelector(".sentence[contenteditable]").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",metaKey:true,bubbles:true,cancelable:true}));true',
+      await evaluate(`{
+        document.querySelector(".sentence[contenteditable]").blur();
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+        true
+      }`)
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelector(".sentence[data-state=dirty]:not([contenteditable])")?.textContent === "edited"',
+        ),
       )
+      await focusSentence('source')
+      await waitUntil(() =>
+        evaluate('document.querySelector(".sentence[contenteditable]")?.textContent === "edited"'),
+      )
+      await pressSentenceKey('Escape')
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelector(".sentence[contenteditable]")?.textContent === "test" && !document.querySelector(".sentence[data-state=dirty]")',
+        ),
+      )
+      await setSentenceDraft('edited')
+      await waitUntil(() =>
+        evaluate('document.querySelector(".sentence[contenteditable]")?.dataset.state === "dirty"'),
+      )
+      await pressSentenceKey('Enter', true)
       await waitUntil(() =>
         evaluate(
           'document.querySelector(".pair-cell.target .cell-text")?.textContent === "編集訳 edited"',
         ),
       )
+      await evaluate('window.yakusu.copyTranslation("source")')
+      assert.equal(clipboardWrites.at(-1), 'edited')
+      await evaluate('window.yakusu.copyTranslation("target")')
+      assert.equal(clipboardWrites.at(-1), '編集訳 edited')
       await click(evaluate, '.undo-btn')
       await waitUntil(() =>
         evaluate(
           'document.querySelector(".pair-cell.target .cell-text")?.textContent === "確認しました https://example.com/test" && document.querySelector(".pair-cell.source .cell-text")?.textContent === "test"',
+        ),
+      )
+      await focusSentence('target')
+      await waitUntil(() =>
+        evaluate('!!document.querySelector(".pair-cell.target .sentence[contenteditable]")'),
+      )
+      await setSentenceDraft('新しい訳')
+      await waitUntil(() =>
+        evaluate('document.querySelector(".sentence[contenteditable]")?.dataset.state === "dirty"'),
+      )
+      await pressSentenceKey('Enter', true)
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelector(".pair-cell.source .sentence[data-state=fresh] .new-text")?.textContent === "編集訳 新しい訳"',
+        ),
+      )
+      const generation = (await get()).translation.generation
+      await evaluate(
+        `window.yakusu.translateSentence(${JSON.stringify({ generation, sentenceId: 's1', side: 'source', text: '' })})`,
+      )
+      await waitUntil(() =>
+        evaluate(
+          '!!document.querySelector(".undo-btn") && !document.querySelector(".pair-cell .sentence")',
+        ),
+      )
+      const writes = clipboardWrites.length
+      await evaluate('window.yakusu.copyTranslation("target")')
+      assert.equal(clipboardWrites.length, writes)
+      await click(evaluate, '.undo-btn')
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelector(".pair-cell.target .cell-text")?.textContent === "新しい訳"',
         ),
       )
       await click(evaluate, 'button[title="新しい文章を入力 ⌘N"]')
@@ -527,7 +603,7 @@ app.once('browser-window-created', (_event, win) => {
       await evaluate('window.yakusu.startTranslation("new sentence.")')
       finishSlowResponse()
       await waitUntil(async () => (await get()).translation.kind === 'done')
-      assert.ok(!(await get()).translation.output.translation.includes('stale'))
+      assert.ok(!(await get()).translation.columns.target.includes('stale'))
       const committed = readFileSync(snapshotPath, 'utf8')
       const update = `window.yakusu.saveSettings(${JSON.stringify({ settings: { appearance: 'light', launchAtLogin: true }, keys: { groq: keyToStore } })})`
       failSettingsRename = true

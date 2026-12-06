@@ -249,22 +249,21 @@ it('aborts capture before text is available and drops its delayed response', () 
   expect(sessionReducer(next, input)).toEqual(next)
 })
 
-it('validates sentence requests in both English and Japanese directions', () => {
+it('accepts edits and deletions addressed by generation, sentence, and side', () => {
   const schema = requestSchemas[channels.sentence]
-  const request = { id: 1, text: 'hello', before: [], after: [] }
-  for (const direction of [
-    { source: 'en', target: 'ja' },
-    { source: 'ja', target: 'en' },
+  const request = { generation: 1, sentenceId: 's2', side: 'source', text: 'hello' }
+  expect(schema.parse(request)).toEqual(request)
+  expect(schema.parse({ ...request, sentenceId: 'all', side: 'target', text: '' }).text).toBe('')
+  for (const invalid of [
+    { generation: -1 },
+    { sentenceId: 's0' },
+    { side: 'fr' },
+    { before: [] },
   ]) {
-    expect(schema.parse({ ...request, direction }).direction).toEqual(direction)
+    expect(schema.safeParse({ ...request, ...invalid }).success).toBe(false)
   }
-  for (const direction of [
-    { source: 'fr', target: 'ja' },
-    { source: 'en', target: 'ja-JP' },
-    { source: 'en', target: 'en' },
-  ]) {
-    expect(schema.safeParse({ ...request, direction }).success).toBe(false)
-  }
+  expect(requestSchemas[channels.copy].parse('target')).toBe('target')
+  expect(requestSchemas[channels.copy].safeParse('text from the renderer').success).toBe(false)
 })
 
 describe('sentence retranslation prompt', () => {

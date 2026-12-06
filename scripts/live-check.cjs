@@ -177,7 +177,7 @@ async function checkCase({ input, translationTimeout, renderTimeout }) {
     kind: session?.kind ?? 'pending',
     model: session?.meta?.model,
     fallback: session?.meta?.fallback,
-    output: session?.output,
+    columns: session?.columns,
     error: session?.message,
     dom: {
       direction: document.querySelector('.direction-bar')?.textContent ?? null,

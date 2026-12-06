@@ -1,5 +1,5 @@
 import { joinLines, type SourceDocument } from './segment'
-export type ParsedOutput = {
+type ParsedOutput = {
   sentences: Record<string, string>
   translation: string
   untagged: boolean
@@ -12,7 +12,7 @@ export const emptyOutput: ParsedOutput = {
 }
 const tagged = /^\[s(\d+)\]\s?(.*)$/
 const unfinishedTag = /^\[[^\]]*$/
-const refusal = '<<refused>>'
+export const refusal = '<<refused>>'
 
 export function parseOutput(
   raw: string,
