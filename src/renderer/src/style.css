@@ -22,7 +22,6 @@
   --error-text: #b83b18;
   --backdrop: rgba(0, 0, 0, 0.24);
   --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.18), 0 0 0 1px var(--line-strong);
-  --font-serif: 'Hiragino Mincho ProN', 'YuMincho', 'Georgia', serif;
   --font-mono: 'SF Mono', ui-monospace, Menlo, monospace;
 }
 
@@ -149,7 +148,6 @@ a:hover {
   background: transparent;
 }
 
-/* App Shell */
 .app {
   position: relative;
   height: 100vh;
@@ -160,7 +158,6 @@ a:hover {
   color: var(--ink);
 }
 
-/* 1. Header Bar (44px) */
 .header {
   height: 44px;
   padding: 0 14px 0 84px;
@@ -242,7 +239,6 @@ a:hover {
   color: var(--ink);
 }
 
-/* 2. Streaming Progress Hairline (2px) */
 .progress-track {
   position: relative;
   height: 2px;
@@ -284,7 +280,6 @@ a:hover {
   opacity: 0.86;
 }
 
-/* 4. Main Reading Canvas */
 .canvas {
   flex: 1;
   min-height: 0;
@@ -293,7 +288,6 @@ a:hover {
   scrollbar-width: thin;
 }
 
-/* Active Reading Flow */
 .reading-flow {
   max-width: 1240px;
   margin: 0 auto;
@@ -318,7 +312,7 @@ a:hover {
   column-gap: 44px;
 }
 
-.pair + .pair {
+.parallel-head + .pair {
   margin-top: 4px;
 }
 
@@ -340,6 +334,7 @@ a:hover {
 }
 
 .pair-cell {
+  position: relative;
   font-size: 14.5px;
   line-height: 1.8;
   color: var(--ink);
@@ -404,10 +399,6 @@ a:hover {
 .column-copy:hover {
   color: var(--accent);
   background: var(--accent-soft);
-}
-
-.pair-cell {
-  position: relative;
 }
 
 .cell-text {
@@ -527,10 +518,6 @@ a:hover {
   color: var(--error-text);
 }
 
-.draft .pair {
-  column-gap: 44px;
-}
-
 .draft-input {
   display: block;
   width: 100%;
@@ -564,7 +551,6 @@ a:hover {
   color: var(--muted);
 }
 
-/* Error & Provider Note */
 .error-card {
   background: var(--error-bg);
   color: var(--error-text);
@@ -606,7 +592,6 @@ a:hover {
   line-height: 1.75;
 }
 
-/* 5. Footer Status Bar (36px) */
 .footer {
   height: 36px;
   padding: 0 18px;
@@ -698,7 +683,6 @@ a:hover {
   text-overflow: ellipsis;
 }
 
-/* 6. Copy Toast */
 .copy-toast {
   position: absolute;
   bottom: 46px;
@@ -715,7 +699,6 @@ a:hover {
   animation: toast-in 0.16s ease-out;
 }
 
-/* 7. Settings Overlay Modal Sheet */
 .settings-backdrop {
   position: absolute;
   inset: 0;
@@ -915,7 +898,6 @@ input[type='checkbox'] {
   opacity: 0.9;
 }
 
-/* Zero idle CPU when hidden & Reduced Motion */
 .hidden-app *,
 .hidden-app {
   animation: none !important;

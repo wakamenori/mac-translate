@@ -44,7 +44,7 @@ export type AppEvent =
   | { kind: 'copied' }
   | { kind: 'copy' }
   | { kind: 'sentence'; id: number; text: string }
-  | { kind: 'focusInput'; clear: boolean }
+  | { kind: 'focusInput' }
   | { kind: 'openSettings' }
   | { kind: 'shortcutRecordingEnded'; id: string }
   | { kind: 'selection'; id: number }

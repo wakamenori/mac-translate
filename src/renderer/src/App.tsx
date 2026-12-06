@@ -3,7 +3,7 @@ import { atom, useAtom } from 'jotai'
 import type { AppSettings, AppSnapshot, Bridge, AppEvent } from '../../shared/ipc'
 import { canAbort, initialDisplay, type TranslationDisplay } from '../../shared/session'
 import { emptyOutput } from '../../shared/parser'
-import { BilingualEditor, DraftEditor, type EditorHandle, type Side } from './Editor'
+import { BilingualEditor, DraftEditor, formatSendKey, type EditorHandle, type Side } from './Editor'
 import { languageName } from './language'
 import {
   applySettingsPatch,
@@ -94,9 +94,7 @@ export function App() {
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const parsed = 'output' in session ? session.output : emptyOutput
   const direction = parsed.direction ?? ('meta' in session ? session.meta?.direction : null)
-  const busy =
-    session.kind === 'capturing' || session.kind === 'requesting' || session.kind === 'streaming'
-  const cancellable = canAbort(session)
+  const busy = canAbort(session)
   const clearFlush = () => {
     if (flushTimer.current) clearTimeout(flushTimer.current)
     flushTimer.current = null
@@ -273,7 +271,7 @@ export function App() {
       .startTranslation(text)
       .catch(() => setConnectionError('送信できませんでした'))
   }
-  const sendShortcutLabel = settings.sendKey === 'enter' ? 'Enter' : '⌘↵'
+  const sendShortcutLabel = formatSendKey(settings.sendKey)
   const quickShortcutLabel = formatShortcut(snapshot?.shortcuts.quick.accelerator ?? 'Command+U')
   const statusDotClass = busy
     ? 'status-dot working'
@@ -375,17 +373,15 @@ export function App() {
               <p className="notice">10,000字を超えたため、先頭の部分を翻訳しています</p>
             )}
 
-            {'source' in session && (
-              <BilingualEditor
-                source={session.source}
-                output={parsed}
-                direction={direction ?? null}
-                busy={busy}
-                sendKey={settings.sendKey}
-                handle={editor}
-                onCopy={copy}
-              />
-            )}
+            <BilingualEditor
+              source={session.source}
+              output={parsed}
+              direction={direction ?? null}
+              busy={busy}
+              sendKey={settings.sendKey}
+              handle={editor}
+              onCopy={copy}
+            />
 
             {session.kind === 'error' && (
               <div role="alert" className="error-card">
@@ -432,7 +428,7 @@ export function App() {
           )}
         </div>
         <div className="footer-right">
-          {cancellable ? (
+          {busy ? (
             <button className="abort-btn" onClick={() => abortTranslation(session.generation)}>
               <span>中断する</span>
               <kbd className="kbd">Esc ×2</kbd>

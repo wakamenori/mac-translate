@@ -54,7 +54,6 @@ function runElectron({ profile, snapshotPath, root }) {
     return child
   }
 
-  // Use the same fixture ciphertext in each process to exercise restart without the Keychain.
   const cipherByKey = new Map([
     ['legacy-fake-groq', 'legacy-ciphertext'],
     ['import-fake-groq', 'groq-ciphertext'],
@@ -154,7 +153,6 @@ function runElectron({ profile, snapshotPath, root }) {
 const run = (...args) =>
   spawnSync(electron, [wrapper, ...args], { env, encoding: 'utf8', timeout: 15000 })
 async function withGUI(args, inspect) {
-  // Fixture output arrives only after the built renderer can read the app snapshot.
   const child = spawn(electron, [wrapper, '--autostart', ...args], {
     env,
     stdio: ['pipe', 'pipe', 'inherit'],

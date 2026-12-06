@@ -1,6 +1,3 @@
-// Run after npm run build:
-// env -u ELECTRON_RUN_AS_NODE npx electron scripts/translation-smoke.cjs
-// Pass --baseline=/absolute/path/to/base/out to run the same fixtures against stage 04's base.
 const { app, clipboard, globalShortcut, ipcMain, safeStorage, session } = require('electron')
 const { mkdtempSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
@@ -9,7 +6,7 @@ const { EventEmitter } = require('node:events')
 const { PassThrough } = require('node:stream')
 const assert = require('node:assert/strict')
 
-const baseline = process.argv
+const legacyBridgeBuild = process.argv
   .find((arg) => arg.startsWith('--baseline='))
   ?.slice('--baseline='.length)
 const root = resolve(__dirname, '..')
@@ -89,14 +86,14 @@ const streams = new Map()
 const requests = []
 const encode = new TextEncoder()
 const sse = (text) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`
+const stripSentenceTags = (text) => text.replace(/^\[s\d+\] /gm, '')
 app.whenReady().then(() => {
   session.defaultSession.preconnect = () => {}
   session.defaultSession.fetch = async (url, init) => {
     assert.match(url, /^https:\/\/api\.(openai|groq)\.com\//)
     const { stream, messages } = JSON.parse(init.body)
     assert.equal(stream, true)
-    // The app tags each source sentence "[sN] "; fixtures match on the plain text.
-    const source = messages[1].content.replace(/^\[s\d+\] /gm, '')
+    const source = stripSentenceTags(messages[1].content)
     requests.push({ source, url })
     if (source === 'Fallback request.' && url.includes('groq'))
       return new Response('', { status: 429 })
@@ -147,10 +144,9 @@ const timeout = setTimeout(() => {
 app.once('browser-window-created', (_event, win) => {
   win.webContents.once('did-finish-load', async () => {
     const js = (code) => win.webContents.executeJavaScript(code)
-    // Archived pre-stage-04 builds use the old bridge.
     const call = (method, legacyChannel, ...args) =>
       js(
-        baseline
+        legacyBridgeBuild
           ? `window.yakusu.invoke(...${JSON.stringify([legacyChannel, ...args])})`
           : `window.yakusu.${method}(...${JSON.stringify(args)})`,
       )
@@ -177,7 +173,7 @@ app.once('browser-window-created', (_event, win) => {
     const waitText = (expected) => waitUntil(expected, async () => (await text()) === expected)
     const waitState = (kind) => waitUntil(kind, async () => (await get()).kind === kind)
     const check = (label, fixed) => {
-      assert.equal(Boolean(fixed), !baseline, label)
+      assert.equal(Boolean(fixed), !legacyBridgeBuild, label)
       console.log(`${label}: ${fixed ? 'passed' : 'reproduced on base'}`)
     }
     try {
@@ -251,11 +247,11 @@ app.once('browser-window-created', (_event, win) => {
         (await escape()) - firstEscape < 500,
         'second Escape must land within the gesture window',
       )
-      if (!baseline) await waitState('aborted')
+      if (!legacyBridgeBuild) await waitState('aborted')
       check('Two Escapes with a rendered token between them', between.signal.aborted)
       between.write(' stale')
       between.done()
-      if (baseline) await waitText('First update stale')
+      if (legacyBridgeBuild) await waitText('First update stale')
       else {
         await waitState('aborted')
         assert.equal(await text(), 'First update')
@@ -264,7 +260,7 @@ app.once('browser-window-created', (_event, win) => {
       const old = await openStream('Older request.')
       const latest = await openStream('Newest request.')
       assert.equal(old.signal.aborted, true)
-      if (!baseline) {
+      if (!legacyBridgeBuild) {
         const generation = (await get()).generation
         await abort(generation - 1)
         assert.equal(latest.signal.aborted, false)
@@ -278,7 +274,7 @@ app.once('browser-window-created', (_event, win) => {
       assert.equal(await text(), 'Newest result')
       assert.equal(await draft(), 'Newest request.')
 
-      if (!baseline) {
+      if (!legacyBridgeBuild) {
         win.blur()
         win.hide()
         shortcuts.get('Command+U')()
@@ -295,7 +291,7 @@ app.once('browser-window-created', (_event, win) => {
         assert.ok(!requests.some((request) => request.source === 'Stale captured text'))
       }
 
-      if (!baseline) {
+      if (!legacyBridgeBuild) {
         const pending = await openStream('Pending display.')
         pending.write('First')
         await waitText('First')
@@ -304,7 +300,6 @@ app.once('browser-window-created', (_event, win) => {
         await waitUntil('older display reply captured', () => displayReply.snapshots.length)
         assert.equal(displayReply.snapshots[0].output.translation, 'First update')
         pending.write(' newest')
-        // The newer pending notification must survive the older pull reply.
         const gate = displayReply
         displayReply = undefined
         await delay(30)
@@ -326,7 +321,7 @@ app.once('browser-window-created', (_event, win) => {
       const stored = gate.snapshots[0].translation ?? gate.snapshots[0].session
       assert.equal(stored.kind, 'streaming')
       delayed.done()
-      if (!baseline)
+      if (!legacyBridgeBuild)
         await waitUntil('done notification before hydration', () =>
           js(
             'document.querySelector("main")?.getAttribute("aria-busy") === "false" && document.querySelector(".pair-cell.target")?.textContent === "Hydrated result"',
@@ -339,7 +334,7 @@ app.once('browser-window-created', (_event, win) => {
       const retainedNewestDisplay = await js(
         'document.querySelector("main").getAttribute("aria-busy") === "false"',
       )
-      if (!baseline)
+      if (!legacyBridgeBuild)
         assert.ok(retainedNewestDisplay, 'older hydration replaced the completed display')
       console.log(`Older hydration left the completed display in place: ${retainedNewestDisplay}`)
 
@@ -354,4 +349,4 @@ app.once('browser-window-created', (_event, win) => {
   })
 })
 app.on('quit', () => rmSync(profile, { recursive: true, force: true }))
-require(join(baseline || join(root, 'out'), 'main/index.js'))
+require(join(legacyBridgeBuild || join(root, 'out'), 'main/index.js'))

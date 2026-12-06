@@ -1,4 +1,3 @@
-// Run after building with npm run live-check [-- rounds].
 const {
   existsSync,
   mkdtempSync,
@@ -72,7 +71,6 @@ const outDir = mkdtempSync(join(reports, 'run-'))
 app.setPath('userData', profile)
 app.setPath('sessionData', profile)
 app.getAppPath = () => root
-// Keep the probe's settings isolated from macOS login items and shortcuts.
 app.getLoginItemSettings = () => ({ openAtLogin: false, wasOpenedAtLogin: false })
 app.setLoginItemSettings = () => {}
 globalShortcut.register = () => false
@@ -112,7 +110,6 @@ async function withTimeout(promise, ms, message) {
   }
 }
 
-// Serialized and executed in the renderer so firstVisible uses the renderer clock.
 async function checkCase({ input, translationTimeout, renderTimeout }) {
   const get = () => window.yakusu.getTranslationDisplay()
   const previous = await get()

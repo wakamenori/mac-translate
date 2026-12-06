@@ -24,7 +24,7 @@ import {
   buildPrompt,
   buildSentencePrompt,
   decideDirection,
-  guessDirection,
+  fallbackDirection,
 } from '../shared/prompts'
 import { segmentDocument, taggedInput } from '../shared/segment'
 import type { SessionStart } from '../shared/session'
@@ -50,8 +50,7 @@ let appliedLoginItem: boolean | undefined
 let helper: HelperClient
 let provider: ProviderService
 const translation = new TranslationState(emit)
-// The helper may still be restoring the clipboard after its generation is cancelled.
-let nativeCaptureInFlight = false
+let helperMayOwnClipboard = false
 let permissions: Permissions = { accessibility: false, postEvent: false }
 let shortcuts: ShortcutStatus = {
   quick: { accelerator: '', registered: false },
@@ -116,7 +115,7 @@ function begin(start: SessionStart, started = performance.now()) {
   trace = current
   return { ...request, current }
 }
-function bringForward(clear = false) {
+function bringForward() {
   if (window.isDestroyed()) return
   ensureOnScreen()
   if (window.isMinimized()) window.restore()
@@ -124,7 +123,7 @@ function bringForward(clear = false) {
   app.focus({ steal: true })
   window.focus()
   mark('windowShown')
-  emit({ kind: 'focusInput', clear })
+  emit({ kind: 'focusInput' })
 }
 function ensureOnScreen() {
   if (window.isDestroyed()) return
@@ -235,13 +234,13 @@ function ownSelection() {
 }
 async function quickTranslate() {
   const shortcutStarted = performance.now()
-  if (nativeCaptureInFlight || translation.session.kind === 'capturing') return
+  if (helperMayOwnClipboard || translation.session.kind === 'capturing') return
   provider.warm()
   const own = window.isFocused()
   const ownText = own ? ownSelection() : null
   const context = begin({ kind: 'capture' }, shortcutStarted)
   mark('captureStart')
-  nativeCaptureInFlight = !own
+  helperMayOwnClipboard = !own
   const capture = ownText
     ? ownText.then((text) =>
         text.trim() ? { ok: true as const, text } : { ok: false as const, reason: 'no-text' },
@@ -252,7 +251,7 @@ async function quickTranslate() {
   window.showInactive()
   mark('windowShown')
   const result = await capture
-  if (!own) nativeCaptureInFlight = false
+  if (!own) helperMayOwnClipboard = false
   mark('captureEnd', context.current)
   context.current.captureReason = result.ok ? 'ok' : result.reason
   if (!translation.isCurrent(context)) return
@@ -262,13 +261,25 @@ async function quickTranslate() {
   } else {
     translation.update(context, { kind: 'reset' })
     finish('capture-' + result.reason, context.current)
-    bringForward(true)
+    bringForward()
     if (result.reason === 'no-permission') {
       await refreshPermissions()
       if (translation.isCurrent(context)) emit({ kind: 'openSettings' })
     }
   }
 }
+const providerFailureMessages = {
+  keys: 'APIキーを設定すると翻訳できます',
+  refused: 'この内容は翻訳できませんでした',
+  truncated: '通信が途中で切れました。もう一度お試しください',
+  network: '接続できませんでした。少し待ってお試しください',
+  api: '接続できませんでした。少し待ってお試しください',
+} satisfies Record<ProviderError['code'], string>
+const sentenceFailureMessages = {
+  ...providerFailureMessages,
+  refused: 'この文は翻訳できませんでした',
+}
+
 async function translate(source: string, capture?: TranslationRequest & { current: Trace }) {
   const started = performance.now()
   const chars = Array.from(source)
@@ -291,12 +302,12 @@ async function translate(source: string, capture?: TranslationRequest & { curren
       : null
   if (!translation.isCurrent(context)) return
   const direction = decideDirection(input, settings, detection)
-  const prompt = buildPrompt(input, settings, direction)
+  const system = buildPrompt(input, settings, direction)
   current.inputChars = input.length
   try {
     await provider.translate({
       input: taggedInput(segmentDocument(input)),
-      system: prompt.system,
+      system,
       direction,
       signal,
       hooks: {
@@ -316,23 +327,15 @@ async function translate(source: string, capture?: TranslationRequest & { curren
     if (!parsed?.translation) throw new ProviderError('refused')
     translation.update(context, {
       kind: 'done',
-      direction: parsed.direction ?? direction ?? guessDirection(input, settings, detection),
+      direction: parsed.direction ?? direction ?? fallbackDirection(input, settings, detection),
     })
     finish('done', current)
   } catch (error) {
     if (!translation.isCurrent(context)) return
     const code = error instanceof ProviderError ? error.code : 'network'
-    const message =
-      code === 'keys'
-        ? 'APIキーを設定すると翻訳できます'
-        : code === 'refused'
-          ? 'この内容は翻訳できませんでした'
-          : code === 'truncated'
-            ? '通信が途中で切れました。もう一度お試しください'
-            : '接続できませんでした。少し待ってお試しください'
     translation.update(context, {
       kind: 'error',
-      message,
+      message: providerFailureMessages[code],
       retryable: code !== 'refused',
       missingKeys: code === 'keys',
     })
@@ -372,13 +375,6 @@ async function copyText(text = translation.completeOutput()?.translation) {
   await clipboard.writeText(text)
   emit({ kind: 'copied' })
 }
-const sentenceFailure = {
-  keys: 'APIキーを設定すると翻訳できます',
-  refused: 'この文は翻訳できませんでした',
-  truncated: '通信が途中で切れました。もう一度お試しください',
-  network: '接続できませんでした。少し待ってお試しください',
-  api: '接続できませんでした。少し待ってお試しください',
-} satisfies Record<ProviderError['code'], string>
 async function translateSentence(
   request: IPCRequest<typeof channels.sentence>,
 ): Promise<SentenceResult> {
@@ -403,11 +399,11 @@ async function translateSentence(
   } catch (error) {
     const code = error instanceof ProviderError ? error.code : 'network'
     log('sentence-' + code)
-    return { ok: false, message: sentenceFailure[code] }
+    return { ok: false, message: sentenceFailureMessages[code] }
   }
   const result = text.trim()
   if (!result || result.startsWith('<<refused>>'))
-    return { ok: false, message: sentenceFailure.refused }
+    return { ok: false, message: sentenceFailureMessages.refused }
   return { ok: true, text: result }
 }
 function syncLoginItem() {
@@ -475,15 +471,16 @@ function saveWindowBounds() {
     mode: 0o600,
   }).catch(() => log('window-bounds-save-failed'))
 }
-async function createWindow() {
-  let bounds = { width: 1100, height: 760 }
+async function readSavedBounds() {
   try {
-    bounds = boundsSchema.parse(JSON.parse(await readFile(join(userData, 'window.json'), 'utf8')))
+    return boundsSchema.parse(JSON.parse(await readFile(join(userData, 'window.json'), 'utf8')))
   } catch {
-    /* First launch uses the default bounds. */
+    return { width: 1100, height: 760 }
   }
+}
+async function createWindow() {
   window = new BrowserWindow({
-    ...bounds,
+    ...(await readSavedBounds()),
     minWidth: 900,
     minHeight: 580,
     show: false,
@@ -510,7 +507,7 @@ async function createWindow() {
   })
   window.on('focus', () => {
     provider.warm()
-    emit({ kind: 'focusInput', clear: false })
+    emit({ kind: 'focusInput' })
     void refreshPermissions()
       .then(() => emit({ kind: 'settings' }))
       .catch(() => log('permission-refresh-failed'))
@@ -533,6 +530,11 @@ async function createWindow() {
   else await window.loadFile(join(__dirname, '../renderer/index.html'))
 }
 class SettingsLoadError extends Error {}
+
+const helperRestartMinUptimeMs = 5_000
+function diedTooSoon(started: number) {
+  return Date.now() - started <= helperRestartMinUptimeMs
+}
 
 async function main() {
   await mkdir(userData, { recursive: true })
@@ -574,9 +576,8 @@ async function main() {
     const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'pipe'] })
     child.stderr.resume()
     helper = new HelperClient(child)
-    // A helper that dies is replaced. One that dies within 5 s of starting is left dead, so a broken binary cannot spin.
     child.on('exit', () => {
-      if (!quitting && Date.now() - started > 5000) {
+      if (!quitting && !diedTooSoon(started)) {
         log('helper-restarted')
         startHelper()
       }

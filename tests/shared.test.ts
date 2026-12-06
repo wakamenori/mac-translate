@@ -6,8 +6,7 @@ import {
   buildPrompt,
   buildSentencePrompt,
   decideDirection,
-  guessDirection,
-  inputKind,
+  fallbackDirection,
 } from '../src/shared/prompts'
 import { defaultSettings } from '../src/shared/settings'
 import { loadSettings } from '../src/shared/settings-schema'
@@ -131,21 +130,29 @@ it('decides direction only when sufficiently confident', () => {
   expect(decideDirection('hello', defaultSettings, { language: 'en', confidence: 0.89 })).toBeNull()
 })
 it('guesses a direction for the label from script, then detection, then English', () => {
-  expect(guessDirection('ephemeral', defaultSettings, null)).toEqual({ source: 'en', target: 'ja' })
-  expect(guessDirection('はい', defaultSettings, null)).toEqual({ source: 'ja', target: 'en' })
-  expect(guessDirection('Bonjour', defaultSettings, { language: 'fr', confidence: 0.4 })).toEqual({
+  expect(fallbackDirection('ephemeral', defaultSettings, null)).toEqual({
+    source: 'en',
+    target: 'ja',
+  })
+  expect(fallbackDirection('はい', defaultSettings, null)).toEqual({ source: 'ja', target: 'en' })
+  expect(
+    fallbackDirection('Bonjour', defaultSettings, { language: 'fr', confidence: 0.4 }),
+  ).toEqual({
     source: 'fr',
     target: 'ja',
   })
 })
-it('selects prompts by length and asks for one line per sentence id', () => {
-  expect(inputKind('good morning')).toBe('word')
-  expect(inputKind('This is a sentence.')).toBe('sentence')
-  expect(inputKind('hello '.repeat(100))).toBe('long')
-  const prompt = buildPrompt('hello', defaultSettings, { source: 'en', target: 'ja' })
-  expect(prompt.system).toContain('Translate from en into ja.')
-  expect(prompt.system).toContain('[sN]')
-  expect(buildPrompt('hi', defaultSettings, null).system).toContain('Detect the source language.')
+it('uses the word or prose instructions and asks for one line per sentence id', () => {
+  const prompt = buildPrompt('good morning', defaultSettings, { source: 'en', target: 'ja' })
+  expect(prompt).toContain('Translate from en into ja.')
+  expect(prompt).toContain('[sN]')
+  expect(prompt).toContain('Give the single best equivalent')
+  expect(buildPrompt('hi', defaultSettings, null)).toContain('Detect the source language.')
+  for (const input of ['This is a sentence.', 'hello '.repeat(100)]) {
+    expect(buildPrompt(input, defaultSettings, null)).toContain(
+      'Use a natural, faithful translation.',
+    )
+  }
 })
 it('validates complete settings and falls back safely', () => {
   expect(loadSettings({ ...defaultSettings, sendKey: 'wrong' })).toEqual(defaultSettings)

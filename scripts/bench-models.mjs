@@ -1,6 +1,3 @@
-// Measures time to first content token and total time for candidate models.
-// Usage: node --env-file=.env scripts/bench-models.mjs [runs=3] [filter]
-// Prints one line per call, then medians per model. Counts errors and empty outputs.
 const RUNS = Number(process.argv[2] ?? 3)
 const FILTER = process.argv[3]
 

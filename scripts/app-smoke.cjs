@@ -67,7 +67,6 @@ process.env.OPENAI_API_KEY = 'smoke-fake-openai'
 process.env.YAKUSU_SHORTCUT = quickShortcut
 process.env.YAKUSU_TRACE = '1'
 delete process.env.ELECTRON_RENDERER_URL
-// Keep the smoke independent of the desktop's shortcuts, login items and Keychain.
 const registeredShortcuts = new Map()
 globalShortcut.register = (accelerator, handler) => {
   if (registeredShortcuts.has(accelerator)) return false
@@ -294,6 +293,7 @@ async function startRecording(evaluate) {
   await openSettings(evaluate)
   await waitUntil(() => evaluate('!!document.querySelector(".shortcut-btn")'))
   await click(evaluate, '.shortcut-btn')
+  await waitUntil(() => evaluate('!!document.querySelector(".shortcut-btn.recording")'))
   await waitUntil(() => registeredShortcuts.size === 0)
 }
 
@@ -426,6 +426,13 @@ app.once('browser-window-created', (_event, win) => {
           '({text:document.querySelector("textarea").value,start:document.querySelector("textarea").selectionStart,end:document.querySelector("textarea").selectionEnd})',
         ),
         { text: 'draft', start: 2, end: 4 },
+      )
+      assert.equal(
+        await evaluate(
+          'document.querySelector("textarea").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",keyCode:229,metaKey:true,bubbles:true,cancelable:true}))',
+        ),
+        true,
+        'IME confirmation should leave the draft open',
       )
       await evaluate('window.yakusu.startTranslation("test")')
       await waitUntil(async () => (await get()).translation.kind === 'done')
@@ -605,7 +612,6 @@ app
     smokeSession.fetch = fakeFetch
     smokeSession.preconnect = () => {}
     const main = require.resolve('../out/main/index.js')
-    // Enable IPC in a child frame only for the smoke, so it can reach the main-frame gate.
     class SmokeWindow extends BrowserWindow {
       constructor(options) {
         super({

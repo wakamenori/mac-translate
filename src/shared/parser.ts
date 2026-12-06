@@ -15,6 +15,7 @@ export const emptyOutput: ParsedOutput = {
 }
 const tagged = /^\[s(\d+)(?:\s*[-–]\s*s?(\d+))?\]\s?(.*)$/
 const unfinishedTag = /^\[[^\]]*$/
+const headerEnvelope = /^<<.*>>\s*$/
 const breakRank = { start: 0, newline: 1, blank: 2 } satisfies Record<LineBreak, number>
 
 function assemble(document: SourceDocument, sentences: Record<string, string>) {
@@ -33,7 +34,6 @@ function assemble(document: SourceDocument, sentences: Record<string, string>) {
   return out
 }
 
-// The caller retains accumulated text. Incomplete protocol lines stay hidden until unambiguous.
 // Models drift from the contract: the header loses its inner ">", or the ids go missing altogether.
 export function parseOutput(
   raw: string,
@@ -49,12 +49,12 @@ export function parseOutput(
     const line = end < 0 ? text : text.slice(0, end)
     const header = /^<<([\w-]+)>([\w-]+)>>\s*$/.exec(line)
     if (header?.[1] && header[2]) direction = { source: header[1], target: header[2] }
-    if (header || /^<<.*>>\s*$/.test(line)) text = end < 0 ? '' : text.slice(end + 1)
+    if (header || headerEnvelope.test(line)) text = end < 0 ? '' : text.slice(end + 1)
   }
   const lines = text.split('\n')
   if (!complete && unfinishedTag.test(lines[lines.length - 1] ?? '')) lines.pop()
   const sentences: Record<string, string> = {}
-  const loose: string[] = []
+  const untaggedLines: string[] = []
   let current: string | null = null
   for (const line of lines.map((l) => l.trimEnd())) {
     const match = tagged.exec(line.trimStart())
@@ -65,10 +65,10 @@ export function parseOutput(
       sentences[current] = match[3] ?? ''
       for (let n = first + 1; n <= last; n++) sentences[`s${n}`] = ''
     } else if (current && line.trim()) sentences[current] += '\n' + line.trim()
-    else if (!current) loose.push(line)
+    else if (!current) untaggedLines.push(line)
   }
   if (current === null) {
-    const translation = loose.join('\n').trim()
+    const translation = untaggedLines.join('\n').trim()
     return { direction, sentences, translation, untagged: Boolean(translation) }
   }
   return { direction, sentences, translation: assemble(document, sentences), untagged: false }
