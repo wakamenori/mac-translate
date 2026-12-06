@@ -34,6 +34,7 @@ function assemble(document: SourceDocument, sentences: Record<string, string>) {
   return out
 }
 
+// Models drift from the contract: the header loses its inner ">", or the ids go missing altogether.
 export function parseOutput(
   raw: string,
   complete: boolean,

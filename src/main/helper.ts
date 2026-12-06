@@ -51,6 +51,7 @@ export class HelperClient {
     })
     child.on('exit', () => this.failAll())
     child.on('error', () => this.failAll())
+    // Without a listener, a write to a helper that just exited raises an unhandled EPIPE and takes the app down.
     child.stdin.on('error', () => this.failAll())
   }
   private parseJSON(line: string): unknown {

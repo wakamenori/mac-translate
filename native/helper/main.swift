@@ -23,6 +23,7 @@ private func prepareCopy() throws(CaptureFailure) -> () -> Void {
   return {
     down.post(tap: .cghidEventTap)
     up.post(tap: .cghidEventTap)
+    // The session keeps the last posted flags until a real key event. Restore the previous flags.
     if let restore = CGEvent(source: source) {
       restore.type = .flagsChanged
       restore.flags = flagsBefore
@@ -112,4 +113,5 @@ private final class HelperServer: Sendable {
 }
 
 HelperServer().start()
+// NSWorkspace refreshes frontmostApplication from the main run loop.
 RunLoop.main.run()

@@ -196,6 +196,7 @@ function startShortcutRecording(id: string) {
     return
   }
   globalShortcut.unregisterAll()
+  // Electron can omit the hide event when a macOS window is in the background.
   const visibilityCheck = setInterval(() => {
     if (window.isDestroyed() || !window.isVisible() || window.isMinimized()) endShortcutRecording()
   }, 100)

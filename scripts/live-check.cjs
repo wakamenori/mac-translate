@@ -15,6 +15,7 @@ function launch(entry, args, options) {
   const cleanup = () => rmSync(profile, { recursive: true, force: true })
   try {
     const child = spawn(require('electron'), [entry, profile, ...args], options)
+    // Chromium can still write to the profile after the Electron exit event.
     child.once('close', cleanup)
     return child
   } catch (error) {
