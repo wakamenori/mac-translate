@@ -1,5 +1,3 @@
-// Draws the app icon and writes resources/icon.icns.
-// Run: swift scripts/make-icon.swift
 import AppKit
 
 func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
@@ -8,7 +6,6 @@ func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
     blue: CGFloat(hex & 0xff) / 255, alpha: alpha)
 }
 
-// Centers the glyph ink, not the line box, on the given point.
 func drawCentered(_ text: String, font: NSFont, color: NSColor, at center: NSPoint) {
   let attributed = NSAttributedString(
     string: text, attributes: [.font: font, .foregroundColor: color])
@@ -20,7 +17,6 @@ func drawCentered(_ text: String, font: NSFont, color: NSColor, at center: NSPoi
   CTLineDraw(line, context)
 }
 
-// Coordinates follow a 1024 canvas, y up. The body is the 824 square of the macOS icon grid.
 func drawIcon() {
   let body = NSRect(x: 100, y: 100, width: 824, height: 824)
   let shape = NSBezierPath(roundedRect: body, xRadius: 185, yRadius: 185)
@@ -37,10 +33,8 @@ func drawIcon() {
 
   NSGradient(starting: color(0xf58b69), ending: color(0xd9481f))!.draw(in: shape, angle: -90)
 
-  // Body coordinates: x from the left edge, y from the top edge.
   func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: 100 + x, y: 924 - y) }
 
-  // Each glyph sits at the center of its card.
   func card(center: NSPoint, size: CGFloat, radius: CGFloat, fill: NSColor) {
     fill.setFill()
     NSBezierPath(
@@ -50,7 +44,6 @@ func drawIcon() {
     ).fill()
   }
 
-  // Source card, tilted behind.
   let source = point(290, 300)
   NSGraphicsContext.saveGraphicsState()
   let tilt = NSAffineTransform()
@@ -63,7 +56,6 @@ func drawIcon() {
   drawCentered("A", font: latin, color: .white, at: source)
   NSGraphicsContext.restoreGraphicsState()
 
-  // Translation card, in front.
   let target = point(540, 540)
   card(center: target, size: 360, radius: 68, fill: color(0xffffff))
   let kana =

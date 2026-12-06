@@ -6,7 +6,6 @@ const { join } = require('node:path')
 const { test } = require('node:test')
 const launch = require('./live-check.cjs')
 
-// This runs in the Electron child before loading the live-check entrypoint.
 function installFakeProvider(scenario) {
   const assert = require('node:assert/strict')
   const { app, session } = require('electron')
@@ -35,7 +34,6 @@ function installFakeProvider(scenario) {
           })
         }
       }
-      // Every successful case displays identical text, including consecutive cases.
       return stream('[s1] Mock translation')
     }
   })

@@ -20,7 +20,7 @@ export class TranslationState {
   private controller = new AbortController()
   private document: SourceDocument = { lines: [] }
   private firstOutput = false
-  private pending = false
+  private awaitingDisplayRead = false
   private cachedDisplay = initialDisplay
 
   constructor(private emit: (event: AppEvent) => void) {}
@@ -58,7 +58,7 @@ export class TranslationState {
   }
 
   display(): TranslationDisplay {
-    this.pending = false
+    this.awaitingDisplayRead = false
     if (this.cachedDisplay.revision === this.revision) return this.cachedDisplay
     const state = this.state
     if ('raw' in state) {
@@ -88,9 +88,8 @@ export class TranslationState {
       this.firstOutput ||= 'output' in display && Boolean(display.output.translation)
       if (action.kind !== 'text' || previous.kind !== 'streaming' || this.firstOutput)
         this.emit({ kind: 'translation', display })
-    } else if (!this.pending) {
-      // One notification covers all subsequent tokens until the renderer reads the display.
-      this.pending = true
+    } else if (!this.awaitingDisplayRead) {
+      this.awaitingDisplayRead = true
       this.emit({ kind: 'translationPending', revision: this.revision })
     }
   }

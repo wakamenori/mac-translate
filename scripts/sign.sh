@@ -1,7 +1,4 @@
 #!/bin/bash
-# Signs the built app with a self-signed certificate kept in a private keychain under .signing/.
-# The certificate stays the same across rebuilds, so macOS keeps the app's permission grants.
-# An ad-hoc signature changes with every build and loses them.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 APP=${1:-dist/mac-arm64/Yakusu.app}

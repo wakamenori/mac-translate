@@ -17,8 +17,7 @@ export function decideDirection(
         : settings.yourLanguage,
   }
 }
-// Used for the direction label when neither local detection nor the model's header settled it.
-export function guessDirection(
+export function fallbackDirection(
   input: string,
   settings: Settings,
   detection: Detection | null,

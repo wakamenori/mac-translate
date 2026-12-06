@@ -43,7 +43,6 @@ const child = spawn(join(root, 'resources/bin/yakusu-helper'), { timeout: 8_000 
 const exited = once(child, 'exit')
 exited.catch(() => {})
 
-// Exercise rejected wire requests and the binary's unknown-operation result without posting keys.
 const stdin = new Writable({
   write(chunk, _encoding, callback) {
     const request = JSON.parse(chunk.toString())

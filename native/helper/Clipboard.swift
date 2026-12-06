@@ -68,8 +68,6 @@ func captureSelection(
     result = .failure(.noText)
   }
 
-  // The first change after posting is only a candidate copy. AppKit exposes neither its source
-  // nor a conditional clear, so another writer can still race the version check and clear.
   guard board.changeCount == copiedCount else { return .failure(.changedWhileReading) }
   let clearedCount = board.clearContents()
   if !snapshot.isEmpty, board.changeCount == clearedCount {

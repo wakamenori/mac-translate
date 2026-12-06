@@ -24,7 +24,7 @@ import {
   buildPrompt,
   buildSentencePrompt,
   decideDirection,
-  guessDirection,
+  fallbackDirection,
 } from '../shared/prompts'
 import { segmentDocument, taggedInput } from '../shared/segment'
 import type { SessionStart } from '../shared/session'
@@ -50,8 +50,7 @@ let appliedLoginItem: boolean | undefined
 let helper: HelperClient
 let provider: ProviderService
 const translation = new TranslationState(emit)
-// The helper may still be restoring the clipboard after its generation is cancelled.
-let nativeCaptureInFlight = false
+let helperMayOwnClipboard = false
 let permissions: Permissions = { accessibility: false, postEvent: false }
 let shortcuts: ShortcutStatus = {
   quick: { accelerator: '', registered: false },
@@ -197,7 +196,6 @@ function startShortcutRecording(id: string) {
     return
   }
   globalShortcut.unregisterAll()
-  // Electron can omit the hide event when a macOS window is in the background.
   const visibilityCheck = setInterval(() => {
     if (window.isDestroyed() || !window.isVisible() || window.isMinimized()) endShortcutRecording()
   }, 100)
@@ -235,13 +233,13 @@ function ownSelection() {
 }
 async function quickTranslate() {
   const shortcutStarted = performance.now()
-  if (nativeCaptureInFlight || translation.session.kind === 'capturing') return
+  if (helperMayOwnClipboard || translation.session.kind === 'capturing') return
   provider.warm()
   const own = window.isFocused()
   const ownText = own ? ownSelection() : null
   const context = begin({ kind: 'capture' }, shortcutStarted)
   mark('captureStart')
-  nativeCaptureInFlight = !own
+  helperMayOwnClipboard = !own
   const capture = ownText
     ? ownText.then((text) =>
         text.trim() ? { ok: true as const, text } : { ok: false as const, reason: 'no-text' },
@@ -252,7 +250,7 @@ async function quickTranslate() {
   window.showInactive()
   mark('windowShown')
   const result = await capture
-  if (!own) nativeCaptureInFlight = false
+  if (!own) helperMayOwnClipboard = false
   mark('captureEnd', context.current)
   context.current.captureReason = result.ok ? 'ok' : result.reason
   if (!translation.isCurrent(context)) return
@@ -316,7 +314,7 @@ async function translate(source: string, capture?: TranslationRequest & { curren
     if (!parsed?.translation) throw new ProviderError('refused')
     translation.update(context, {
       kind: 'done',
-      direction: parsed.direction ?? direction ?? guessDirection(input, settings, detection),
+      direction: parsed.direction ?? direction ?? fallbackDirection(input, settings, detection),
     })
     finish('done', current)
   } catch (error) {
@@ -475,15 +473,16 @@ function saveWindowBounds() {
     mode: 0o600,
   }).catch(() => log('window-bounds-save-failed'))
 }
-async function createWindow() {
-  let bounds = { width: 1100, height: 760 }
+async function readSavedBounds() {
   try {
-    bounds = boundsSchema.parse(JSON.parse(await readFile(join(userData, 'window.json'), 'utf8')))
+    return boundsSchema.parse(JSON.parse(await readFile(join(userData, 'window.json'), 'utf8')))
   } catch {
-    /* First launch uses the default bounds. */
+    return { width: 1100, height: 760 }
   }
+}
+async function createWindow() {
   window = new BrowserWindow({
-    ...bounds,
+    ...(await readSavedBounds()),
     minWidth: 900,
     minHeight: 580,
     show: false,
@@ -534,6 +533,11 @@ async function createWindow() {
 }
 class SettingsLoadError extends Error {}
 
+const helperRestartMinUptimeMs = 5_000
+function diedTooSoon(started: number) {
+  return Date.now() - started <= helperRestartMinUptimeMs
+}
+
 async function main() {
   await mkdir(userData, { recursive: true })
   try {
@@ -574,9 +578,8 @@ async function main() {
     const child = spawn(helperPath, [], { stdio: ['pipe', 'pipe', 'pipe'] })
     child.stderr.resume()
     helper = new HelperClient(child)
-    // A helper that dies is replaced. One that dies within 5 s of starting is left dead, so a broken binary cannot spin.
     child.on('exit', () => {
-      if (!quitting && Date.now() - started > 5000) {
+      if (!quitting && !diedTooSoon(started)) {
         log('helper-restarted')
         startHelper()
       }

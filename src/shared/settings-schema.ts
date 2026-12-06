@@ -37,7 +37,6 @@ export const settingsPatchSchema = settingsSchema
   .extend({ shortcuts: shortcutsSchema.partial().strict() })
   .partial()
   .strict()
-// An omitted key leaves storage alone. An empty string removes the stored key.
 const keyUpdateSchema = z.union([z.literal(''), z.string().max(1024).trim().min(1)])
 export const keyUpdatesSchema = z.strictObject({
   groq: keyUpdateSchema.optional(),

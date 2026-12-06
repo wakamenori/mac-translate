@@ -1,4 +1,3 @@
-// Samples process-tree RSS, not heap size or proportional memory. No translation requests.
 import { spawn, execFileSync } from 'node:child_process'
 import { resolve } from 'node:path'
 import { once } from 'node:events'

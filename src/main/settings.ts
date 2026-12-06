@@ -113,17 +113,13 @@ export class SettingsStore {
             ).toString('base64')
             rotated = true
           }
-        } catch {
-          /* A locked keychain can be retried when the app refreshes. */
-        }
+        } catch {}
       }
       this.unlocked = unlocked
       if (rotated && this.hasSnapshot) {
         try {
           this.commit({ ...this.saved, encryptedKeys })
-        } catch {
-          /* Retry rotation after restart. */
-        }
+        } catch {}
       }
     })
   }
@@ -167,9 +163,7 @@ export class SettingsStore {
     for (const file of [this.legacySettings, this.legacyKeys]) {
       try {
         rmSync(file, { force: true })
-      } catch {
-        /* The committed snapshot already supersedes this file. */
-      }
+      } catch {}
     }
   }
 
@@ -181,9 +175,7 @@ export class SettingsStore {
     } catch (error) {
       try {
         rmSync(temp, { force: true })
-      } catch {
-        /* Preserve the original write error. */
-      }
+      } catch {}
       throw error
     }
     this.saved = next

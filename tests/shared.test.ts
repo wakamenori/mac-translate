@@ -6,7 +6,7 @@ import {
   buildPrompt,
   buildSentencePrompt,
   decideDirection,
-  guessDirection,
+  fallbackDirection,
   inputKind,
 } from '../src/shared/prompts'
 import { defaultSettings } from '../src/shared/settings'
@@ -131,9 +131,14 @@ it('decides direction only when sufficiently confident', () => {
   expect(decideDirection('hello', defaultSettings, { language: 'en', confidence: 0.89 })).toBeNull()
 })
 it('guesses a direction for the label from script, then detection, then English', () => {
-  expect(guessDirection('ephemeral', defaultSettings, null)).toEqual({ source: 'en', target: 'ja' })
-  expect(guessDirection('はい', defaultSettings, null)).toEqual({ source: 'ja', target: 'en' })
-  expect(guessDirection('Bonjour', defaultSettings, { language: 'fr', confidence: 0.4 })).toEqual({
+  expect(fallbackDirection('ephemeral', defaultSettings, null)).toEqual({
+    source: 'en',
+    target: 'ja',
+  })
+  expect(fallbackDirection('はい', defaultSettings, null)).toEqual({ source: 'ja', target: 'en' })
+  expect(
+    fallbackDirection('Bonjour', defaultSettings, { language: 'fr', confidence: 0.4 }),
+  ).toEqual({
     source: 'fr',
     target: 'ja',
   })

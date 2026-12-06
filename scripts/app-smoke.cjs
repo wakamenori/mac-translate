@@ -67,7 +67,6 @@ process.env.OPENAI_API_KEY = 'smoke-fake-openai'
 process.env.YAKUSU_SHORTCUT = quickShortcut
 process.env.YAKUSU_TRACE = '1'
 delete process.env.ELECTRON_RENDERER_URL
-// Keep the smoke independent of the desktop's shortcuts, login items and Keychain.
 const registeredShortcuts = new Map()
 globalShortcut.register = (accelerator, handler) => {
   if (registeredShortcuts.has(accelerator)) return false
@@ -605,7 +604,6 @@ app
     smokeSession.fetch = fakeFetch
     smokeSession.preconnect = () => {}
     const main = require.resolve('../out/main/index.js')
-    // Enable IPC in a child frame only for the smoke, so it can reach the main-frame gate.
     class SmokeWindow extends BrowserWindow {
       constructor(options) {
         super({
