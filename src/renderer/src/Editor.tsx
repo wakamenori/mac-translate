@@ -9,13 +9,7 @@ import {
   type RefObject,
 } from 'react'
 import type { ParsedOutput } from '../../shared/parser'
-import {
-  glue,
-  joinText,
-  lineSeparator,
-  segmentDocument,
-  type LineBreak,
-} from '../../shared/segment'
+import { glue, joinLines, segmentDocument, type LineBreak } from '../../shared/segment'
 import type { Direction } from '../../shared/ipc-requests'
 import type { Settings } from '../../shared/settings'
 import { languageNames } from './language'
@@ -118,19 +112,7 @@ function baseLines(source: string, output: ParsedOutput): Line[] {
 }
 
 function columnText(lines: Line[], side: Side) {
-  let out = ''
-  let pending: LineBreak | null = null
-  for (const line of lines) {
-    pending = stronger(pending, line.before)
-    const text = line.sentences
-      .map((sentence) => sentence[side].trim())
-      .filter(Boolean)
-      .reduce((joined, part) => (joined ? joinText(joined, part) : part), '')
-    if (!text) continue
-    out = out ? out + lineSeparator[pending] + text : text
-    pending = null
-  }
-  return out
+  return joinLines(lines, (sentence) => sentence[side].trim())
 }
 
 function caretOffset(element: HTMLElement, x: number, y: number) {

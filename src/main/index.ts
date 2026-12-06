@@ -21,7 +21,7 @@ import { HelperClient } from './helper'
 import { SettingsStore } from './settings'
 import { ProviderError, ProviderService } from './provider'
 import { buildPrompt, buildSentencePrompt, directionFromText } from '../shared/prompts'
-import { segmentDocument, taggedInput } from '../shared/segment'
+import { taggedInput } from '../shared/segment'
 import type { SessionStart } from '../shared/session'
 import { TranslationState, type TranslationRequest } from './translation-state'
 import {
@@ -301,7 +301,7 @@ async function translate(source: string, capture?: TranslationRequest & { curren
   current.inputChars = input.length
   try {
     await provider.translate({
-      input: taggedInput(segmentDocument(input)),
+      input: taggedInput(translation.document),
       system,
       signal,
       hooks: {

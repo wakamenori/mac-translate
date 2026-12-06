@@ -1,7 +1,7 @@
 export type Sentence = { id: string; text: string }
 export type LineBreak = 'start' | 'newline' | 'blank'
-export type SourceLine = { before: LineBreak; sentences: Sentence[] }
-export type SourceDocument = { lines: SourceLine[] }
+export type Line<T> = { before: LineBreak; sentences: T[] }
+export type SourceDocument = { lines: Line<Sentence>[] }
 
 const listItem = /^\s*([-*・•]|\d+[.)])\s+/
 const sentenceEnd = /[.!?。！？:：]["'”’）)]*\s*$/
@@ -10,8 +10,15 @@ const lowercaseLatin = /^(?=\p{Script=Latin})\p{Lowercase_Letter}/u
 
 const hasCjkBoundary = (before: string, after: string) =>
   cjk.test(before.slice(-1)) && cjk.test(after[0] ?? '')
-export const glue = (before: string, after: string) => (hasCjkBoundary(before, after) ? '' : ' ')
-export const joinText = (before: string, after: string) => before + glue(before, after) + after
+export const glue = (before: string, after: string): string =>
+  hasCjkBoundary(before, after) ? '' : ' '
+
+function joinParts(parts: string[], separator = glue) {
+  return parts.reduce(
+    (text, part) => (part ? (text ? text + separator(text, part) + part : part) : text),
+    '',
+  )
+}
 
 const isHardWrapped = (previous: string, line: string) =>
   !listItem.test(line) &&
@@ -20,7 +27,7 @@ const isHardWrapped = (previous: string, line: string) =>
     (hasCjkBoundary(previous, line) && Array.from(previous).length >= 20))
 
 function sourceLines(text: string) {
-  const lines: { before: LineBreak; text: string }[] = []
+  const lines: { before: LineBreak; parts: string[] }[] = []
   let previousLine = ''
   let blank = false
   for (const raw of text.replace(/\r\n?/g, '\n').split('\n')) {
@@ -30,9 +37,8 @@ function sourceLines(text: string) {
       continue
     }
     const previous = lines.at(-1)
-    if (previous && !blank && isHardWrapped(previousLine, line))
-      previous.text = joinText(previous.text, line)
-    else lines.push({ before: !previous ? 'start' : blank ? 'blank' : 'newline', text: line })
+    if (previous && !blank && isHardWrapped(previousLine, line)) previous.parts.push(line)
+    else lines.push({ before: !previous ? 'start' : blank ? 'blank' : 'newline', parts: [line] })
     previousLine = line
     blank = false
   }
@@ -43,25 +49,38 @@ export function segmentDocument(text: string): SourceDocument {
   const segmenter = new Intl.Segmenter(undefined, { granularity: 'sentence' })
   let n = 0
   return {
-    lines: sourceLines(text).map(({ before, text }) => ({
+    lines: sourceLines(text).map(({ before, parts }) => ({
       before,
-      sentences: Array.from(segmenter.segment(text), (part) => part.segment.trim())
+      sentences: Array.from(segmenter.segment(joinParts(parts)), (part) => part.segment.trim())
         .filter(Boolean)
         .map((sentence) => ({ id: `s${++n}`, text: sentence })),
     })),
   }
 }
 
-export const lineSeparator = { start: '', newline: '\n', blank: '\n\n' } satisfies Record<
+const lineSeparator = { start: '', newline: '\n', blank: '\n\n' } satisfies Record<
   LineBreak,
   string
 >
 
+export function joinLines<T>(lines: Line<T>[], text: (sentence: T) => string, separator = glue) {
+  let joined = ''
+  let pending = ''
+  for (const line of lines) {
+    const between = lineSeparator[line.before]
+    if (between.length > pending.length) pending = between
+    const part = joinParts(line.sentences.map(text), separator)
+    if (!part) continue
+    joined += (joined ? pending : '') + part
+    pending = ''
+  }
+  return joined
+}
+
 export function taggedInput(document: SourceDocument) {
-  return document.lines
-    .map(
-      ({ before, sentences }) =>
-        lineSeparator[before] + sentences.map((s) => `[${s.id}] ${s.text}`).join('\n'),
-    )
-    .join('')
+  return joinLines(
+    document.lines,
+    ({ id, text }) => `[${id}] ${text}`,
+    () => '\n',
+  )
 }

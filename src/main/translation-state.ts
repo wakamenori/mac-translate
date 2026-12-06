@@ -18,7 +18,7 @@ export class TranslationState {
   private state = initialSession
   private revision = 0
   private controller = new AbortController()
-  private document: SourceDocument = { lines: [] }
+  private sourceDocument: SourceDocument = { lines: [] }
   private firstOutput = false
   private awaitingDisplayRead = false
   private cachedDisplay = initialDisplay
@@ -27,6 +27,10 @@ export class TranslationState {
 
   get session() {
     return this.state
+  }
+
+  get document() {
+    return this.sourceDocument
   }
 
   begin(start: SessionStart): TranslationRequest {
@@ -81,7 +85,7 @@ export class TranslationState {
     if (next === previous) return
     this.state = next
     this.revision++
-    if (action.kind === 'input') this.document = segmentDocument(action.source)
+    if (action.kind === 'input') this.sourceDocument = segmentDocument(action.source)
 
     if (action.kind !== 'text' || !this.firstOutput) {
       const display = this.display()
