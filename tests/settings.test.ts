@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SettingsStore } from '../src/main/settings'
+import { settingsUpdateSchema } from '../src/shared/settings-schema'
 
 const safeStorage = vi.hoisted(() => ({
   isAsyncEncryptionAvailable: vi.fn(async () => true),
@@ -20,6 +21,7 @@ const safeStorage = vi.hoisted(() => ({
     shouldReEncrypt: false,
   })),
 }))
+
 vi.mock('electron', () => ({ safeStorage }))
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs')>()
@@ -186,6 +188,12 @@ it('commits neither provider nor preferences if encryption fails after encryptin
   expect(reopened.keyAvailability()).toEqual({ groq: false, openai: false })
 })
 
+it('rejects blank API keys', () => {
+  for (const groq of ['', '   ']) {
+    expect(settingsUpdateSchema.safeParse({ keys: { groq } }).success).toBe(false)
+  }
+})
+
 it('serializes key rotation with removal and never persists environment fallbacks', async () => {
   const store = new SettingsStore(profile, {})
   await store.save({ keys: { groq: 'fake-original' } })
@@ -204,7 +212,7 @@ it('serializes key rotation with removal and never persists environment fallback
   })
   const unlock = reopened.unlock()
   await entered.promise
-  const remove = reopened.save({ keys: { groq: '' } })
+  const remove = reopened.save(settingsUpdateSchema.parse({ keys: { groq: null } }))
   decrypted.resolve({ result: 'fake-original', shouldReEncrypt: true })
   await Promise.all([unlock, remove])
   expect(reopened.key('groq')).toBe(environment.groq)

@@ -37,7 +37,7 @@ export const settingsPatchSchema = settingsSchema
   .extend({ shortcuts: shortcutsSchema.partial().strict() })
   .partial()
   .strict()
-const keyUpdateSchema = z.union([z.literal(''), z.string().max(1024).trim().min(1)])
+const keyUpdateSchema = z.string().max(1024).trim().min(1).nullable()
 export const keyUpdatesSchema = z.strictObject({
   groq: keyUpdateSchema.optional(),
   openai: keyUpdateSchema.optional(),
