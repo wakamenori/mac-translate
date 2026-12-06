@@ -6,16 +6,22 @@ export type SourceDocument = { lines: SourceLine[] }
 const listItem = /^\s*([-*・•]|\d+[.)])\s+/
 const sentenceEnd = /[.!?。！？:：]["'”’）)]*\s*$/
 const cjk = /[　-ヿ㐀-鿿가-힯＀-￯]/
+const lowercaseLatin = /^(?=\p{Script=Latin})\p{Lowercase_Letter}/u
 
-export const glue = (before: string, after: string) =>
-  cjk.test(before.slice(-1)) && cjk.test(after[0] ?? '') ? '' : ' '
+const hasCjkBoundary = (before: string, after: string) =>
+  cjk.test(before.slice(-1)) && cjk.test(after[0] ?? '')
+export const glue = (before: string, after: string) => (hasCjkBoundary(before, after) ? '' : ' ')
 export const joinText = (before: string, after: string) => before + glue(before, after) + after
 
 const isHardWrapped = (previous: string, line: string) =>
-  !listItem.test(line) && !sentenceEnd.test(previous)
+  !listItem.test(line) &&
+  !sentenceEnd.test(previous) &&
+  (lowercaseLatin.test(line) ||
+    (hasCjkBoundary(previous, line) && Array.from(previous).length >= 20))
 
 function sourceLines(text: string) {
   const lines: { before: LineBreak; text: string }[] = []
+  let previousLine = ''
   let blank = false
   for (const raw of text.replace(/\r\n?/g, '\n').split('\n')) {
     const line = raw.trim()
@@ -24,9 +30,10 @@ function sourceLines(text: string) {
       continue
     }
     const previous = lines.at(-1)
-    if (previous && !blank && isHardWrapped(previous.text, line))
+    if (previous && !blank && isHardWrapped(previousLine, line))
       previous.text = joinText(previous.text, line)
     else lines.push({ before: !previous ? 'start' : blank ? 'blank' : 'newline', text: line })
+    previousLine = line
     blank = false
   }
   return lines

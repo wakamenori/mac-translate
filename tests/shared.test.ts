@@ -30,10 +30,39 @@ describe('sentence segmentation', () => {
     expect(lines('The meeting was\nmoved to Friday.')).toEqual([
       ['start', ['The meeting was moved to Friday.']],
     ])
-    expect(lines('会議は\n金曜に移った。')).toEqual([['start', ['会議は金曜に移った。']]])
     expect(lines('- a long item that\n  wraps here\n- next')).toEqual([
       ['start', ['- a long item that wraps here']],
       ['newline', ['- next']],
+    ])
+  })
+  it('joins CJK text after a line of at least 20 characters', () => {
+    const short = '日本語の文章が途中で折り返される例です'
+    const long = `${short}が`
+    const next = 'ここで続きます。'
+    expect(lines(`${long}\n${next}`)).toEqual([['start', [`${long}${next}`]]])
+    expect(lines(`${short}\n${next}`)).toEqual([
+      ['start', [short]],
+      ['newline', [next]],
+    ])
+    expect(lines(`${long}\n短い続き\n第２章`)).toEqual([
+      ['start', [`${long}短い続き`]],
+      ['newline', ['第２章']],
+    ])
+    expect(lines(`${long}\nIntroduction`)).toEqual([
+      ['start', [long]],
+      ['newline', ['Introduction']],
+    ])
+  })
+  it('keeps headings and breaks after sentence-ending punctuation', () => {
+    expect(lines('Introduction\nThe meeting was moved.\nplease take note.')).toEqual([
+      ['start', ['Introduction']],
+      ['newline', ['The meeting was moved.']],
+      ['newline', ['please take note.']],
+    ])
+    expect(lines('はじめに\n折り返しの例について説明する文章です。\n次の行です。')).toEqual([
+      ['start', ['はじめに']],
+      ['newline', ['折り返しの例について説明する文章です。']],
+      ['newline', ['次の行です。']],
     ])
   })
   it('keeps every other line break apart from a blank line, and collapses runs of blank lines', () => {
