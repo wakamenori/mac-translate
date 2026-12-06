@@ -36,8 +36,7 @@ function selectedText(): string {
 }
 function Icon({ name, size = 15 }: { name: 'settings' | 'copy' | 'close'; size?: number }) {
   const paths = {
-    settings:
-      'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 3v2m0 14v2M3 12h2m14 0h2M5.6 5.6 7 7m10 10 1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4',
+    settings: 'M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4',
     copy: 'M8 8h12v12H8zM16 8V4H4v12h4',
     close: 'm6 6 12 12M6 18 18 6',
   }
