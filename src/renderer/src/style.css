@@ -316,6 +316,14 @@ a:hover {
   margin-top: 20px;
 }
 
+.pair.empty {
+  height: 0;
+}
+
+.pair.empty .cell-text {
+  min-height: 0;
+}
+
 .parallel-head {
   font-size: 10.5px;
   font-weight: 650;

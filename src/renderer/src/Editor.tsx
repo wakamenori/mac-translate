@@ -362,9 +362,9 @@ export function BilingualEditor({
           </div>
         ))}
       </div>
-      {lines.map((line) => (
+      {spacedLines(lines).map(({ line, before, empty }) => (
         <div
-          className={`pair ${line.before === 'start' ? '' : `after-${line.before}`}`}
+          className={`pair ${empty ? 'empty' : before === 'start' ? '' : `after-${before}`}`}
           key={line.sentences[0]?.id}
         >
           {sides.map((side) => cell(line, side))}
@@ -372,6 +372,28 @@ export function BilingualEditor({
       ))}
     </div>
   )
+}
+
+const breakRank = { start: 0, newline: 1, blank: 2 } as const
+
+function spacedLines(lines: Line<DisplaySentence>[]) {
+  let carried: Line<DisplaySentence>['before'] = 'start'
+  let seen = false
+  return lines.map((line) => {
+    const empty = line.sentences.every((s) => !s.source && !s.target)
+    if (empty) {
+      if (breakRank[line.before] > breakRank[carried]) carried = line.before
+      return { line, before: line.before, empty }
+    }
+    const before = !seen
+      ? 'start'
+      : breakRank[carried] > breakRank[line.before]
+        ? carried
+        : line.before
+    seen = true
+    carried = 'start'
+    return { line, before, empty }
+  })
 }
 
 export function DraftEditor({
