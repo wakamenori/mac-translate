@@ -133,7 +133,7 @@ function caretOffset(element: HTMLElement, x: number, y: number) {
 }
 
 function SentenceInput({
-  initial,
+  value,
   caret,
   state,
   hover,
@@ -142,7 +142,7 @@ function SentenceInput({
   onBlur,
   onHover,
 }: {
-  initial: string
+  value: string
   caret: number | null
   state: string | undefined
   hover: boolean
@@ -155,9 +155,9 @@ function SentenceInput({
   useLayoutEffect(() => {
     const el = span.current
     if (!el) return
-    el.textContent = initial
+    el.textContent = value
     el.focus({ preventScroll: true })
-    const at = Math.min(caret ?? initial.length, initial.length)
+    const at = Math.min(caret ?? value.length, value.length)
     const range = document.createRange()
     if (el.firstChild) range.setStart(el.firstChild, at)
     else range.setStart(el, 0)
@@ -166,6 +166,10 @@ function SentenceInput({
     selection?.removeAllRanges()
     selection?.addRange(range)
   }, [])
+  useLayoutEffect(() => {
+    const el = span.current
+    if (el && el.textContent !== value) el.textContent = value
+  }, [value])
   return (
     <span
       ref={span}
@@ -366,7 +370,7 @@ export function BilingualEditor({
         node: (
           <SentenceInput
             key={sentence.id}
-            initial={value}
+            value={value}
             caret={focus.caret}
             state={state}
             hover={hovered}
@@ -408,7 +412,9 @@ export function BilingualEditor({
       if (text) previous = text
     }
     const dirty = line.sentences.filter((s) => drafts[s.id]?.side === side).map((s) => s.id)
-    const undoable = line.sentences.filter((s) => undo[s.id]?.side === side).map((s) => s.id)
+    const undoable = line.sentences
+      .filter((s) => undo[s.id]?.side === side && !flights[s.id])
+      .map((s) => s.id)
     const error = dirty.map((id) => errors[id]).find(Boolean)
     const pending = busy && side === 'target' && !line.sentences.some((s) => s.target)
     const toward = direction ? languageName(direction[other[side]]) : ''
