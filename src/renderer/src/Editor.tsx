@@ -240,6 +240,12 @@ export function BilingualEditor({
   useLayoutEffect(() => {
     handle.current = { text: (side) => columnText(lines, side) }
   })
+  useLayoutEffect(
+    () => () => {
+      handle.current = null
+    },
+    [handle],
+  )
   useEffect(
     () =>
       window.yakusu.subscribe((event) => {

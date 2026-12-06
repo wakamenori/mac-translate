@@ -266,7 +266,6 @@ export function App() {
     return () => document.removeEventListener('keydown', keydown)
   }, [settingsOpen])
   const startOver = () => {
-    editor.current = null
     submit('')
   }
   const submit = (text: string) => {
