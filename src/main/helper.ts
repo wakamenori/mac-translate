@@ -8,7 +8,6 @@ export const helperSchemas = {
     z.object({ ok: z.literal(true), text: z.string() }),
     z.object({ ok: z.literal(false), reason: z.string() }),
   ]),
-  detectLanguage: z.object({ language: z.string().nullable(), confidence: z.number() }),
 }
 type Operation = keyof typeof helperSchemas
 const envelope = z.object({ id: z.number(), result: z.unknown() })
@@ -69,12 +68,8 @@ export class HelperClient {
     }
     this.pending.clear()
   }
-  request<K extends Operation>(
-    op: K,
-    text?: string,
-    timeout?: number,
-  ): Promise<z.infer<(typeof helperSchemas)[K]>>
-  async request(op: Operation, text?: string, timeout = 1800) {
+  request<K extends Operation>(op: K, timeout?: number): Promise<z.infer<(typeof helperSchemas)[K]>>
+  async request(op: Operation, timeout = 1800) {
     if (this.unavailable) throw new Error('helper-unavailable')
     const id = ++this.nextId
     const result = await new Promise<unknown>((resolve, reject) => {
@@ -83,7 +78,7 @@ export class HelperClient {
         reject(new Error('helper-timeout'))
       }, timeout)
       this.pending.set(id, { resolve, reject, timer })
-      this.child.stdin.write(JSON.stringify({ id, op, text }) + '\n', (error) => {
+      this.child.stdin.write(JSON.stringify({ id, op }) + '\n', (error) => {
         if (error) this.failAll()
       })
     })

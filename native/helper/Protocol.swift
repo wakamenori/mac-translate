@@ -5,7 +5,6 @@ struct Request: Decodable, Sendable {
     case permissions
     case frontmost
     case copySelection
-    case detectLanguage(String)
     case unknown
   }
 
@@ -13,7 +12,7 @@ struct Request: Decodable, Sendable {
   let operation: Operation
 
   private enum CodingKeys: String, CodingKey {
-    case id, op, text
+    case id, op
   }
 
   init(from decoder: any Decoder) throws {
@@ -23,8 +22,6 @@ struct Request: Decodable, Sendable {
     case "permissions": operation = .permissions
     case "frontmost": operation = .frontmost
     case "copySelection": operation = .copySelection
-    case "detectLanguage":
-      operation = .detectLanguage(try values.decodeIfPresent(String.self, forKey: .text) ?? "")
     default: operation = .unknown
     }
   }
@@ -42,21 +39,6 @@ struct Permissions: Encodable {
 
 struct Frontmost: Encodable {
   let bundleId: String
-}
-
-struct Language: Encodable, Sendable {
-  let language: String?
-  let confidence: Double
-
-  func encode(to encoder: any Encoder) throws {
-    var values = encoder.container(keyedBy: CodingKeys.self)
-    try values.encode(language, forKey: .language)
-    try values.encode(confidence, forKey: .confidence)
-  }
-
-  private enum CodingKeys: String, CodingKey {
-    case language, confidence
-  }
 }
 
 struct UnknownOperation: Encodable {

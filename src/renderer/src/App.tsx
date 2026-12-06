@@ -4,7 +4,7 @@ import type { AppSettings, AppSnapshot, Bridge, AppEvent } from '../../shared/ip
 import { canAbort, initialDisplay, type TranslationDisplay } from '../../shared/session'
 import { emptyOutput } from '../../shared/parser'
 import { BilingualEditor, DraftEditor, formatSendKey, type EditorHandle, type Side } from './Editor'
-import { languageName } from './language'
+import { languageNames } from './language'
 import {
   applySettingsPatch,
   defaultSettings,
@@ -19,25 +19,6 @@ declare global {
   }
 }
 const settingsAtom = atom<Settings>(defaultSettings)
-const languages = [
-  'ja',
-  'en',
-  'zh',
-  'zh-TW',
-  'ko',
-  'es',
-  'fr',
-  'de',
-  'it',
-  'pt',
-  'ru',
-  'ar',
-  'hi',
-  'vi',
-  'th',
-  'id',
-  'uk',
-]
 function formatShortcut(accelerator: string) {
   return accelerator
     .replaceAll('Command', '⌘')
@@ -93,7 +74,6 @@ export function App() {
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const parsed = 'output' in session ? session.output : emptyOutput
-  const direction = parsed.direction ?? ('meta' in session ? session.meta?.direction : null)
   const busy = canAbort(session)
   const clearFlush = () => {
     if (flushTimer.current) clearTimeout(flushTimer.current)
@@ -286,29 +266,22 @@ export function App() {
     <div className={`app ${visible ? '' : 'hidden-app'}`}>
       <header className="header">
         <div className="direction-bar">
-          {direction ? (
+          {'direction' in session ? (
             <>
-              <strong>{languageName(direction.source)}</strong>
+              <strong>{languageNames[session.direction.source]}</strong>
               <span className="dir-arrow" aria-hidden="true">
                 →
               </span>
-              <strong>{languageName(direction.target)}</strong>
+              <strong>{languageNames[session.direction.target]}</strong>
             </>
-          ) : session.kind === 'idle' ? (
+          ) : (
             <>
-              <span>{languageName(settings.yourLanguage)}</span>
+              <span>{languageNames.en}</span>
               <span className="dir-arrow" aria-hidden="true">
                 ⇄
               </span>
-              <span>{languageName(settings.translationLanguage)}</span>
+              <span>{languageNames.ja}</span>
             </>
-          ) : busy ? (
-            <>
-              <span className="working-dot" aria-hidden="true" />
-              <span>翻訳の準備中</span>
-            </>
-          ) : (
-            <strong>翻訳</strong>
           )}
         </div>
         <div className="header-actions">
@@ -376,7 +349,7 @@ export function App() {
             <BilingualEditor
               source={session.source}
               output={parsed}
-              direction={direction ?? null}
+              direction={session.direction}
               busy={busy}
               sendKey={settings.sendKey}
               handle={editor}
@@ -585,23 +558,6 @@ function SettingsPanel({
           </button>
         </div>
         <div className="settings-body" inert={saving}>
-          <h2>ことば</h2>
-          {(['yourLanguage', 'translationLanguage'] as const).map((key, index) => (
-            <label className="setting-row" key={key}>
-              {index === 0 ? 'あなたの言語' : '翻訳言語'}
-              <select value={draft[key]} onChange={(event) => change(key, event.target.value)}>
-                {!languages.includes(draft[key]) && (
-                  <option value={draft[key]}>{languageName(draft[key])}</option>
-                )}
-                {languages.map((code) => (
-                  <option key={code} value={code}>
-                    {languageName(code)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ))}
-
           <h2>ショートカット</h2>
           {(['quick', 'open'] as const).map((key, index) => (
             <div className="shortcut-setting" key={key}>

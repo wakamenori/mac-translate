@@ -1,18 +1,24 @@
 import { expect, it } from 'vitest'
 import { TranslationState } from '../src/main/translation-state'
 import type { AppEvent } from '../src/shared/ipc'
+import { directionFromText } from '../src/shared/prompts'
 
-const input = { kind: 'input', source: 'A sentence.', truncated: false } as const
-const direction = { source: 'en', target: 'ja' }
+const input = {
+  kind: 'input',
+  source: 'A sentence.',
+  direction: { source: 'en', target: 'ja' },
+  truncated: false,
+} as const
 
 it('publishes input before async work and cancels only the targeted generation', () => {
   const events: AppEvent[] = []
   const state = new TranslationState((event) => events.push(event))
   const capture = state.begin({ kind: 'capture' })
-  const request = state.begin(input)
+  const source = 'はい'
+  const request = state.begin({ ...input, source, direction: directionFromText(source) })
   expect(events.at(-1)).toMatchObject({
     kind: 'translation',
-    display: { kind: 'requesting', source: input.source },
+    display: { kind: 'requesting', source, direction: { source: 'ja', target: 'en' }, meta: null },
   })
   expect(capture.signal.aborted).toBe(true)
   state.update(capture, { ...input, source: 'Old selection' })
@@ -28,16 +34,16 @@ it('publishes the first useful output immediately, then coalesces unread stream 
   const events: AppEvent[] = []
   const state = new TranslationState((event) => events.push(event))
   const request = state.begin(input)
-  state.update(request, { kind: 'text', text: '<<en>' })
+  state.update(request, { kind: 'text', text: '[s1' })
   expect(events.at(-1)).toMatchObject({
     kind: 'translation',
     display: { kind: 'streaming', output: { translation: '' } },
   })
   const beforeVisible = events.length
-  state.update(request, { kind: 'text', text: 'ja>>\n' })
+  state.update(request, { kind: 'text', text: ']' })
   for (let i = 0; i < 100; i++) state.update(request, { kind: 'text', text: ' ' })
   expect(events).toHaveLength(beforeVisible)
-  state.update(request, { kind: 'text', text: '[s1] 訳' })
+  state.update(request, { kind: 'text', text: '訳' })
   expect(events.at(-1)).toMatchObject({
     kind: 'translation',
     display: { output: { translation: '訳' } },
@@ -51,7 +57,7 @@ it('publishes the first useful output immediately, then coalesces unread stream 
   expect(display).not.toHaveProperty('raw')
   state.update(request, { kind: 'text', text: 'です' })
   expect(events.at(-1)).toEqual({ kind: 'translationPending', revision: display.revision + 1 })
-  state.update(request, { kind: 'done', direction })
+  state.update(request, { kind: 'done' })
   expect(events.at(-1)).toMatchObject({
     kind: 'translation',
     display: { kind: 'done', output: { translation: '訳' + '文'.repeat(100) + 'です' } },
@@ -61,8 +67,8 @@ it('publishes the first useful output immediately, then coalesces unread stream 
 it('keeps the completed translation, which can no longer be aborted', () => {
   const state = new TranslationState(() => {})
   const request = state.begin({ ...input, source: 'test' })
-  state.update(request, { kind: 'text', text: '<<en>ja>>\n[s1] テスト' })
-  state.update(request, { kind: 'done', direction })
+  state.update(request, { kind: 'text', text: '[s1] テスト' })
+  state.update(request, { kind: 'done' })
   const done = state.display()
   expect(done).toMatchObject({ kind: 'done', output: { sentences: { s1: 'テスト' } } })
   expect(state.abort(request.id)).toBe(false)

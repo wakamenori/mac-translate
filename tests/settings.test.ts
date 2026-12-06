@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { SettingsStore } from '../src/main/settings'
+import { defaultSettings } from '../src/shared/settings'
 import { settingsUpdateSchema } from '../src/shared/settings-schema'
 
 const safeStorage = vi.hoisted(() => ({
@@ -129,14 +130,32 @@ it('preserves both old files after a failed migration and carries forward each v
   const reopened = await reopen()
   expect(reopened.get()).toEqual({
     shortcuts: { quick: 'Command+Shift+1', open: 'Command+Control+J' },
-    yourLanguage: 'pt-BR',
-    translationLanguage: 'en',
     sendKey: 'enter',
     launchAtLogin: true,
     appearance: 'dark',
   })
   expect(reopened.keyAvailability()).toEqual({ groq: true, openai: false })
   expect(reopened.key('groq')).toBe('fake-legacy')
+})
+
+it('loads existing snapshots and drops obsolete language settings', async () => {
+  const settings = { ...defaultSettings, appearance: 'dark' }
+  writeFileSync(
+    snapshotFile,
+    JSON.stringify({
+      version: 1,
+      settings: { ...settings, yourLanguage: 'pt-BR', translationLanguage: 'en' },
+      encryptedKeys: {},
+    }),
+  )
+  const store = await reopen()
+  expect(store.get()).toEqual(settings)
+  await store.save({ settings: { sendKey: 'enter' }, keys: {} })
+  expect(JSON.parse(readFileSync(snapshotFile, 'utf8'))).toEqual({
+    version: 1,
+    settings: { ...settings, sendKey: 'enter' },
+    encryptedKeys: {},
+  })
 })
 
 it('keeps the committed snapshot and live values after a failed replacement and accepts the queued retry', async () => {

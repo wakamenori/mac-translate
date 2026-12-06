@@ -18,7 +18,6 @@ it('streams content immediately and requires a done marker', async () => {
   await service.translate({
     input: 'test',
     system: 'system',
-    direction: null,
     signal: new AbortController().signal,
     hooks,
   })
@@ -48,7 +47,6 @@ it('falls back once on Groq 429 with the correct OpenAI request', async () => {
   await service.translate({
     input: 'test',
     system: 'system',
-    direction: null,
     signal: new AbortController().signal,
     hooks,
   })
@@ -72,7 +70,6 @@ it('does not mix fallback output after the first token or accept EOF as done', a
     service.translate({
       input: 'test',
       system: '',
-      direction: null,
       signal: new AbortController().signal,
       hooks: makeHooks(),
     }),
@@ -88,7 +85,6 @@ it('handles missing keys and content refusals without retrying', async () => {
     service.translate({
       input: 'test',
       system: '',
-      direction: null,
       signal: new AbortController().signal,
       hooks: makeHooks(),
     }),
@@ -99,7 +95,6 @@ it('handles missing keys and content refusals without retrying', async () => {
     empty.translate({
       input: '',
       system: '',
-      direction: null,
       signal: new AbortController().signal,
       hooks: makeHooks(),
     }),
@@ -114,7 +109,6 @@ it('uses OpenAI when the Groq key is absent and honors abort', async () => {
     service.translate({
       input: '',
       system: '',
-      direction: null,
       signal: controller.signal,
       hooks: makeHooks(),
     }),

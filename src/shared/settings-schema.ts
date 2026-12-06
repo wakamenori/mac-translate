@@ -1,13 +1,10 @@
 import { z } from 'zod'
 import { defaultSettings, type Settings } from './settings'
 
-export const languageSchema = z.string().regex(/^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/)
 const shortcutSchema = z.string().min(1).max(100)
 const shortcutsSchema = z.object({ quick: shortcutSchema, open: shortcutSchema })
 export const settingsSchema = z.object({
   shortcuts: shortcutsSchema,
-  yourLanguage: languageSchema,
-  translationLanguage: languageSchema,
   sendKey: z.enum(['mod-enter', 'enter']),
   launchAtLogin: z.boolean(),
   appearance: z.enum(['system', 'light', 'dark']),
@@ -21,8 +18,6 @@ const legacySettingsSchema = z
         open: shortcutSchema.catch(defaultSettings.shortcuts.open),
       })
       .catch(defaultSettings.shortcuts),
-    yourLanguage: languageSchema.catch(defaultSettings.yourLanguage),
-    translationLanguage: languageSchema.catch(defaultSettings.translationLanguage),
     sendKey: settingsSchema.shape.sendKey.catch(defaultSettings.sendKey),
     launchAtLogin: settingsSchema.shape.launchAtLogin.catch(defaultSettings.launchAtLogin),
     appearance: settingsSchema.shape.appearance.catch(defaultSettings.appearance),

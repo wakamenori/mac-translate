@@ -20,12 +20,7 @@ import { z } from 'zod'
 import { HelperClient } from './helper'
 import { SettingsStore } from './settings'
 import { ProviderError, ProviderService } from './provider'
-import {
-  buildPrompt,
-  buildSentencePrompt,
-  decideDirection,
-  fallbackDirection,
-} from '../shared/prompts'
+import { buildPrompt, buildSentencePrompt, directionFromText } from '../shared/prompts'
 import { segmentDocument, taggedInput } from '../shared/segment'
 import type { SessionStart } from '../shared/session'
 import { TranslationState, type TranslationRequest } from './translation-state'
@@ -284,9 +279,16 @@ async function translate(source: string, capture?: TranslationRequest & { curren
   const started = performance.now()
   const chars = Array.from(source)
   const input = chars.slice(0, 10000).join('')
-  const start: SessionStart = input.trim()
-    ? { kind: 'input', source: input, truncated: input.length !== source.length }
-    : { kind: 'reset' }
+  const start = (
+    input.trim()
+      ? {
+          kind: 'input',
+          source: input,
+          direction: directionFromText(input),
+          truncated: input.length !== source.length,
+        }
+      : { kind: 'reset' }
+  ) satisfies SessionStart
   const context = capture ?? begin(start, started)
   if (capture) translation.update(capture, start)
   const { signal, current } = context
@@ -294,21 +296,13 @@ async function translate(source: string, capture?: TranslationRequest & { curren
     finish('empty', current)
     return
   }
-  const settings = store.get()
   provider.warm()
-  const detection =
-    chars.length >= 5
-      ? await helper.request('detectLanguage', chars.slice(0, 1200).join(''), 25).catch(() => null)
-      : null
-  if (!translation.isCurrent(context)) return
-  const direction = decideDirection(input, settings, detection)
-  const system = buildPrompt(input, settings, direction)
+  const system = buildPrompt(input, start.direction)
   current.inputChars = input.length
   try {
     await provider.translate({
       input: taggedInput(segmentDocument(input)),
       system,
-      direction,
       signal,
       hooks: {
         meta: (meta) => {
@@ -325,10 +319,7 @@ async function translate(source: string, capture?: TranslationRequest & { curren
     if (!translation.isCurrent(context)) return
     const parsed = translation.completeOutput()
     if (!parsed?.translation) throw new ProviderError('refused')
-    translation.update(context, {
-      kind: 'done',
-      direction: parsed.direction ?? direction ?? fallbackDirection(input, settings, detection),
-    })
+    translation.update(context, { kind: 'done' })
     finish('done', current)
   } catch (error) {
     if (!translation.isCurrent(context)) return
@@ -384,7 +375,6 @@ async function translateSentence(
     await provider.translate({
       input: prompt.input,
       system: prompt.system,
-      direction: request.direction,
       signal: new AbortController().signal,
       hooks: {
         meta: () => {},
@@ -646,9 +636,6 @@ async function main() {
       },
     ]),
   )
-  setTimeout(() => {
-    void helper.request('detectLanguage', 'Warm up language recognition.').catch(() => {})
-  }, 2000).unref()
   powerMonitor.on('resume', () => {
     refreshShortcuts(true)
     ensureOnScreen()

@@ -4,7 +4,8 @@ import { settingsUpdateSchema } from './settings-schema'
 
 const translationText = z.string().max(1000000)
 const generation = z.int().nonnegative()
-const language = z.string().regex(/^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/)
+const language = z.enum(['en', 'ja'])
+const sentencePair = z.strictObject({ source: translationText, target: translationText })
 
 const catalog = {
   [channels.get]: z.undefined(),
@@ -15,10 +16,12 @@ const catalog = {
   [channels.copy]: translationText.optional(),
   [channels.sentence]: z.strictObject({
     id: z.int().positive(),
-    direction: z.strictObject({ source: language, target: language }),
+    direction: z
+      .strictObject({ source: language, target: language })
+      .refine(({ source, target }) => source !== target),
     text: translationText.min(1),
-    before: z.array(z.strictObject({ source: translationText, target: translationText })).max(4),
-    after: z.array(z.strictObject({ source: translationText, target: translationText })).max(4),
+    before: z.array(sentencePair).max(4),
+    after: z.array(sentencePair).max(4),
   }),
   [channels.permissions]: z.undefined(),
   [channels.link]: z.url().regex(/^https?:\/\//i),
@@ -28,4 +31,5 @@ const catalog = {
 
 export type IPCInput<K extends RequestChannel> = z.input<(typeof catalog)[K]>
 export type IPCRequest<K extends RequestChannel> = z.output<(typeof catalog)[K]>
+export type Direction = IPCRequest<typeof channels.sentence>['direction']
 export const requestSchemas: { [K in RequestChannel]: z.ZodType<IPCRequest<K>> } = catalog
