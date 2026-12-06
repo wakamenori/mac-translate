@@ -13,6 +13,7 @@
     "test": "vitest run",
     "build": "npm run helper && electron-vite build",
     "dist": "npm run dist:unsigned && scripts/sign.sh",
+    "install:app": "npm run dist && scripts/install-app.sh",
     "dist:unsigned": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --dir",
     "verify:bundle": "node scripts/verify-bundle.cjs",
     "live-check": "env -u ELECTRON_RUN_AS_NODE node --env-file=.env scripts/live-check.cjs",

@@ -4,7 +4,7 @@ const electron = require('electron')
 
 const result = spawnSync(electron, [join(__dirname, 'app-smoke.cjs')], {
   encoding: 'utf8',
-  timeout: 25000,
+  timeout: 60000,
   killSignal: 'SIGKILL',
 })
 

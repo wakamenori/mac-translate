@@ -386,7 +386,7 @@ async function translateSentence(
     })
   } catch (error) {
     if (!translation.isCurrent(edit))
-      return edit.id === translation.session.generation ? 'restore-draft' : undefined
+      return translation.restoresCancelledDraft(edit) ? 'restore-draft' : undefined
     const code = error instanceof ProviderError ? error.code : 'network'
     log('sentence-' + code)
     translation.update(edit, {
@@ -397,7 +397,7 @@ async function translateSentence(
     return 'restore-draft'
   }
   if (!translation.isCurrent(edit))
-    return edit.id === translation.session.generation ? 'restore-draft' : undefined
+    return translation.restoresCancelledDraft(edit) ? 'restore-draft' : undefined
   translation.update(edit, {
     kind: 'apply',
     sentenceId,

@@ -18,11 +18,12 @@ npm run check
 npm run audit
 npm run build
 npm run dist
+npm run install:app
 ```
 
 アプリのnpm依存にネイティブアドオンはなく、Swiftヘルパーは `npm run helper` でビルドします。パッケージ作成時のnpm依存の再ビルドは無効にしています。ネイティブアドオンを追加する場合は、再ビルドを有効にする前に `node-gyp` と `tar` の互換性を確認します。
 
-アプリは`dist/mac-arm64/Yakusu.app`にできます。公証はしません。`npm run dist`の最後に`scripts/sign.sh`が、`.signing/`に置いた自己署名の証明書でアプリを署名します。証明書は初回に作られ、以後は同じものを使います。ビルドし直して入れ替えます。`dev`は`.env`の`GROQ_API_KEY`と`OPENAI_API_KEY`を読みます。Electronの初回ダウンロードも行い、開発環境にある`ELECTRON_RUN_AS_NODE`を除いて起動します。
+アプリは`dist/mac-arm64/Yakusu.app`にできます。公証はしません。`npm run dist`の最後に`scripts/sign.sh`が、`.signing/`に置いた自己署名の証明書でアプリを署名します。証明書は初回に作られ、以後は同じものを使います。ビルドし直して入れ替えます。`npm run install:app`はビルドしたアプリを`/Applications/Yakusu.app`に入れ替えて起動します。実行中のYakusuは先に終了します。`dev`は`.env`の`GROQ_API_KEY`と`OPENAI_API_KEY`を読みます。Electronの初回ダウンロードも行い、開発環境にある`ELECTRON_RUN_AS_NODE`を除いて起動します。
 
 Groqの`openai/gpt-oss-120b`を優先します。OpenAIキーがあれば、Groqキーがない場合や、応答の表示前にGroq側でレート制限や通信エラーが起きた場合に`gpt-6-luna`を使います。キーは設定画面で保存できます。ビルドしたアプリへ`.env`から取り込む場合は、Yakusuを終了して実行します。
 

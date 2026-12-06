@@ -364,7 +364,7 @@ export function BilingualEditor({
       </div>
       {spacedLines(lines).map(({ line, before, empty }) => (
         <div
-          className={`pair ${empty ? 'empty' : before === 'start' ? '' : `after-${before}`}`}
+          className={`pair ${empty || before === 'start' ? '' : `after-${before}`}`}
           key={line.sentences[0]?.id}
         >
           {sides.map((side) => cell(line, side))}

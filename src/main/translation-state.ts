@@ -24,6 +24,8 @@ export class TranslationState {
   private firstOutput = false
   private awaitingDisplayRead = false
   private cachedDisplay = initialDisplay
+  private submissions = new Map<string, number>()
+  private submissionCount = 0
 
   constructor(private emit: (event: AppEvent) => void) {}
 
@@ -63,6 +65,8 @@ export class TranslationState {
   edit(request: IPCRequest<typeof channels.sentence>) {
     const state = this.state
     if (!('lines' in state) || !this.apply({ kind: 'edit', ...request })) return
+    const submission = ++this.submissionCount
+    this.submissions.set(request.sentenceId, submission)
     const text = request.text.trim()
     if (!text) return
     const side = request.side
@@ -78,6 +82,8 @@ export class TranslationState {
     return {
       id: request.generation,
       signal: this.controller.signal,
+      sentenceId: request.sentenceId,
+      submission,
       text,
       direction: { source: state.direction[side], target: state.direction[target] },
       before: context(sentences.slice(Math.max(0, index - 2), index)),
@@ -85,8 +91,14 @@ export class TranslationState {
     }
   }
 
+  restoresCancelledDraft(edit: { id: number; sentenceId: string; submission: number }) {
+    return (
+      edit.id === this.state.generation && this.submissions.get(edit.sentenceId) === edit.submission
+    )
+  }
+
   undo(request: IPCRequest<typeof channels.undo>) {
-    this.apply({ kind: 'undo', ...request })
+    if (this.apply({ kind: 'undo', ...request })) this.submissions.delete(request.sentenceId)
   }
 
   editFailed(sentenceId: string) {
