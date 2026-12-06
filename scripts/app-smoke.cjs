@@ -293,6 +293,7 @@ async function startRecording(evaluate) {
   await openSettings(evaluate)
   await waitUntil(() => evaluate('!!document.querySelector(".shortcut-btn")'))
   await click(evaluate, '.shortcut-btn')
+  await waitUntil(() => evaluate('!!document.querySelector(".shortcut-btn.recording")'))
   await waitUntil(() => registeredShortcuts.size === 0)
 }
 
@@ -425,6 +426,13 @@ app.once('browser-window-created', (_event, win) => {
           '({text:document.querySelector("textarea").value,start:document.querySelector("textarea").selectionStart,end:document.querySelector("textarea").selectionEnd})',
         ),
         { text: 'draft', start: 2, end: 4 },
+      )
+      assert.equal(
+        await evaluate(
+          'document.querySelector("textarea").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",keyCode:229,metaKey:true,bubbles:true,cancelable:true}))',
+        ),
+        true,
+        'IME confirmation should leave the draft open',
       )
       await evaluate('window.yakusu.startTranslation("test")')
       await waitUntil(async () => (await get()).translation.kind === 'done')

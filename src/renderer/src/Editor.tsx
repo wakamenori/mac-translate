@@ -37,8 +37,18 @@ const without = <T,>(record: Record<string, T>, key: string) => {
   const { [key]: _removed, ...rest } = record
   return rest
 }
-const isSubmit = (event: KeyboardEvent, sendKey: SendKey) =>
-  event.metaKey || event.ctrlKey || (sendKey === 'enter' && !event.shiftKey && !event.altKey)
+function sendKeyAction(event: KeyboardEvent, sendKey: SendKey, editor: 'draft' | 'sentence') {
+  if (event.nativeEvent.isComposing || event.keyCode === 229) return 'composing'
+  if (event.key !== 'Enter') return 'other'
+  const sendWithEnter = sendKey === 'enter' && !event.shiftKey && !event.altKey
+  const sendWithModifier =
+    (sendKey === 'mod-enter' || editor === 'sentence') && (event.metaKey || event.ctrlKey)
+  return sendWithEnter || sendWithModifier ? 'submit' : 'enter'
+}
+
+export function formatSendKey(sendKey: SendKey) {
+  return sendKey === 'enter' ? 'Enter' : '⌘↵'
+}
 
 function FadeText({ text }: { text: string }) {
   const [segments, setSegments] = useState<{ start: number; end: number; at: number }[]>([])
@@ -330,10 +340,11 @@ export function BilingualEditor({
   }
 
   const keyDown = (sentence: Sentence, side: Side) => (event: KeyboardEvent<HTMLSpanElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (event.key === 'Enter') {
+    const action = sendKeyAction(event, sendKey, 'sentence')
+    if (action === 'composing') return
+    if (action === 'submit' || action === 'enter') {
       event.preventDefault()
-      if (isSubmit(event, sendKey)) reflectAll([sentence.id])
+      if (action === 'submit') reflectAll([sentence.id])
     } else if (event.key === 'Escape' && drafts[sentence.id]) {
       event.preventDefault()
       event.currentTarget.textContent = sentence[side]
@@ -348,7 +359,7 @@ export function BilingualEditor({
     setFocus({ id, side, caret: caretOffset(event.currentTarget, event.clientX, event.clientY) })
   }
 
-  const submitLabel = sendKey === 'enter' ? '↵' : '⌘↵'
+  const submitLabel = formatSendKey(sendKey)
 
   const sentenceNode = (sentence: Sentence, side: Side) => {
     const draft = drafts[sentence.id]
@@ -496,7 +507,7 @@ export function DraftEditor({
   firstInput: RefObject<HTMLTextAreaElement | null>
 }) {
   const [texts, setTexts] = useState({ en: '', ja: '' })
-  const submitLabel = sendKey === 'enter' ? 'Enter' : '⌘↵'
+  const submitLabel = formatSendKey(sendKey)
   const field = (lang: 'en' | 'ja', placeholder: string) => (
     <textarea
       ref={lang === 'en' ? firstInput : undefined}
@@ -511,10 +522,7 @@ export function DraftEditor({
       placeholder={placeholder}
       onChange={(event) => setTexts((current) => ({ ...current, [lang]: event.target.value }))}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.key !== 'Enter') return
-        if (
-          sendKey === 'enter' ? !event.shiftKey && !event.altKey : event.metaKey || event.ctrlKey
-        ) {
+        if (sendKeyAction(event, sendKey, 'draft') === 'submit') {
           event.preventDefault()
           if (texts[lang].trim()) onSubmit(texts[lang])
         }

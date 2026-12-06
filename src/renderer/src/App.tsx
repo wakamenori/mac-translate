@@ -3,7 +3,7 @@ import { atom, useAtom } from 'jotai'
 import type { AppSettings, AppSnapshot, Bridge, AppEvent } from '../../shared/ipc'
 import { canAbort, initialDisplay, type TranslationDisplay } from '../../shared/session'
 import { emptyOutput } from '../../shared/parser'
-import { BilingualEditor, DraftEditor, type EditorHandle, type Side } from './Editor'
+import { BilingualEditor, DraftEditor, formatSendKey, type EditorHandle, type Side } from './Editor'
 import { languageName } from './language'
 import {
   applySettingsPatch,
@@ -271,7 +271,7 @@ export function App() {
       .startTranslation(text)
       .catch(() => setConnectionError('送信できませんでした'))
   }
-  const sendShortcutLabel = settings.sendKey === 'enter' ? 'Enter' : '⌘↵'
+  const sendShortcutLabel = formatSendKey(settings.sendKey)
   const quickShortcutLabel = formatShortcut(snapshot?.shortcuts.quick.accelerator ?? 'Command+U')
   const statusDotClass = busy
     ? 'status-dot working'
