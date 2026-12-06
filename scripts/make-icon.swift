@@ -18,6 +18,7 @@ func drawCentered(_ text: String, font: NSFont, color: NSColor, at center: NSPoi
 }
 
 func drawIcon() {
+  // Coordinates follow a 1024 canvas, y up. The body is the 824 square of the macOS icon grid.
   let body = NSRect(x: 100, y: 100, width: 824, height: 824)
   let shape = NSBezierPath(roundedRect: body, xRadius: 185, yRadius: 185)
 
