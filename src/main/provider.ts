@@ -3,19 +3,20 @@ import { parseSSE, type SSEState } from '../shared/sse'
 import type { Meta } from '../shared/session'
 import type { Provider } from './settings'
 const config = {
-  groq: {
-    origin: 'https://api.groq.com',
-    path: '/openai/v1/chat/completions',
-    model: 'openai/gpt-oss-120b',
-    extra: { reasoning_effort: 'low', include_reasoning: false },
-  },
   openai: {
     origin: 'https://api.openai.com',
     path: '/v1/chat/completions',
     model: 'gpt-6-luna',
     extra: { reasoning_effort: 'none' },
   },
+  groq: {
+    origin: 'https://api.groq.com',
+    path: '/openai/v1/chat/completions',
+    model: 'openai/gpt-oss-120b',
+    extra: { reasoning_effort: 'low', include_reasoning: false },
+  },
 }
+const [preferred, backup] = ['openai', 'groq'] as const
 const chunkSchema = z.object({
   choices: z
     .array(
@@ -51,7 +52,7 @@ export class ProviderService {
     private preconnect: (origin: string) => void = () => {},
   ) {}
   warm() {
-    for (const provider of ['groq', 'openai'] as const) {
+    for (const provider of [preferred, backup]) {
       if (this.key(provider)) this.preconnect(config[provider].origin)
     }
   }
@@ -61,7 +62,7 @@ export class ProviderService {
     signal: AbortSignal
     hooks: ProviderHooks
   }) {
-    const first = this.key('groq') ? 'groq' : 'openai'
+    const first = this.key(preferred) ? preferred : backup
     if (!this.key(first)) throw new ProviderError('keys')
     let emitted = false
     const run = async (provider: Provider, fallback: boolean) => {
@@ -115,7 +116,7 @@ export class ProviderService {
       if (!done || !emitted) throw new ProviderError('truncated')
     }
     try {
-      await run(first, first === 'openai')
+      await run(first, first === backup)
     } catch (error) {
       if (args.signal.aborted) throw error
       const retryStatus =
@@ -127,9 +128,9 @@ export class ProviderService {
           (error.code === 'refused' ||
             (error.status >= 400 && error.status < 500 && error.status !== 429))
         )
-      if (first !== 'groq' || !this.key('openai') || emitted || !(retryStatus || beforeToken))
+      if (first !== preferred || !this.key(backup) || emitted || !(retryStatus || beforeToken))
         throw error
-      await run('openai', true)
+      await run(backup, true)
     }
   }
   private async call(

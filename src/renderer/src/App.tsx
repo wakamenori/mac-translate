@@ -359,7 +359,7 @@ export function App() {
             )}
 
             {'meta' in session && session.meta?.fallback && (
-              <p className="provider-note">OpenAIで翻訳しています</p>
+              <p className="provider-note">Groqで翻訳しています</p>
             )}
           </div>
         )}
