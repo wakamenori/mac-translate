@@ -94,7 +94,7 @@ app.whenReady().then(() => {
     assert.equal(stream, true)
     const source = stripSentenceTags(messages[1].content)
     requests.push({ source, url })
-    if (source === 'Fallback request.' && url.includes('groq'))
+    if (source === 'Fallback request.' && url.includes('api.openai.com'))
       return new Response('', { status: 429 })
     if (source === 'Incomplete response.') return new Response(sse('partial'))
     if (source === 'Fallback request.' || source === 'hi') {

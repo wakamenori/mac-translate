@@ -30,14 +30,13 @@ it('streams content immediately and requires a done marker', async () => {
   const payload = request.mock.calls[0]?.[1].body
   assert.ok(typeof payload === 'string')
   expect(JSON.parse(payload)).toMatchObject({
-    model: 'openai/gpt-oss-120b',
-    reasoning_effort: 'low',
-    include_reasoning: false,
+    model: 'gpt-6-luna',
+    reasoning_effort: 'none',
     stream: true,
     max_completion_tokens: 65_536,
   })
 })
-it('falls back once on Groq 429 with the correct OpenAI request', async () => {
+it('falls back once on OpenAI 429 with the correct Groq request', async () => {
   const request = vi
     .fn<Request>()
     .mockResolvedValueOnce(new Response('', { status: 429 }))
@@ -51,16 +50,23 @@ it('falls back once on Groq 429 with the correct OpenAI request', async () => {
     hooks,
   })
   expect(request).toHaveBeenCalledTimes(2)
-  expect(request.mock.calls[1]?.[0]).toBe('https://api.openai.com/v1/chat/completions')
+  expect(request.mock.calls[0]?.[0]).toBe('https://api.openai.com/v1/chat/completions')
+  expect(request.mock.calls[1]?.[0]).toBe('https://api.groq.com/openai/v1/chat/completions')
   const payload = request.mock.calls[1]?.[1].body
   assert.ok(typeof payload === 'string')
   expect(JSON.parse(payload)).toMatchObject({
-    model: 'gpt-6-luna',
+    model: 'openai/gpt-oss-120b',
+    reasoning_effort: 'low',
+    include_reasoning: false,
     max_completion_tokens: 65_536,
   })
   expect(hooks.meta).toHaveBeenNthCalledWith(
+    1,
+    expect.objectContaining({ fallback: false, model: 'gpt-6-luna' }),
+  )
+  expect(hooks.meta).toHaveBeenNthCalledWith(
     2,
-    expect.objectContaining({ fallback: true, model: 'gpt-6-luna' }),
+    expect.objectContaining({ fallback: true, model: 'openai/gpt-oss-120b' }),
   )
 })
 it('does not mix fallback output after the first token or accept EOF as done', async () => {
@@ -100,11 +106,11 @@ it('handles missing keys and content refusals without retrying', async () => {
     }),
   ).rejects.toMatchObject({ code: 'keys' })
 })
-it('uses OpenAI when the Groq key is absent and honors abort', async () => {
+it('uses Groq when the OpenAI key is absent and honors abort', async () => {
   const controller = new AbortController()
   controller.abort()
   const request = vi.fn().mockRejectedValue(new DOMException('aborted', 'AbortError'))
-  const service = new ProviderService((p) => (p === 'openai' ? 'fake' : undefined), request)
+  const service = new ProviderService((p) => (p === 'groq' ? 'fake' : undefined), request)
   await expect(
     service.translate({
       input: '',
@@ -114,5 +120,5 @@ it('uses OpenAI when the Groq key is absent and honors abort', async () => {
     }),
   ).rejects.toThrow('aborted')
   expect(request).toHaveBeenCalledTimes(1)
-  expect(request.mock.calls[0]?.[0]).toBe('https://api.openai.com/v1/chat/completions')
+  expect(request.mock.calls[0]?.[0]).toBe('https://api.groq.com/openai/v1/chat/completions')
 })

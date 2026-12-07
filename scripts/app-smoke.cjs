@@ -110,7 +110,7 @@ require('node:child_process').spawn = (file) => {
   })
   return helper
 }
-let failGroq = true
+let failOpenAI = true
 let finishSlowResponse
 const output = '[s1] 確認しました https://example.com/test'
 const data = (text) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`
@@ -132,8 +132,8 @@ const fakeFetch = async (url, init) => {
   assert.match(tagged, /^\[s1\] /)
   const input = tagged.replace(/^\[s\d+\] /gm, '')
   calls.push({ url, stream: body.stream })
-  if (failGroq && url.includes('groq')) {
-    failGroq = false
+  if (failOpenAI && url.includes('api.openai.com')) {
+    failOpenAI = false
     return new Response('', { status: 429 })
   }
   assert.equal(body.stream, true)
