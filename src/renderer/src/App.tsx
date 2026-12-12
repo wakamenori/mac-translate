@@ -4,10 +4,12 @@ import type { AppSettings, AppSnapshot, Bridge, AppEvent } from '../../shared/ip
 import { canAbort, initialDisplay, isBusy, type TranslationDisplay } from '../../shared/session'
 import type { Side } from '../../shared/ipc-requests'
 import { BilingualEditor, DraftEditor, formatSendKey } from './Editor'
+import { ChatGPTSettings, UsageLink } from './ChatGPTSettings'
 import { languageNames } from './language'
 import {
   applySettingsPatch,
   defaultSettings,
+  sameTranslation,
   type KeyUpdates,
   type Settings,
   type SettingsPatch,
@@ -56,6 +58,10 @@ function Icon({ name, size = 15 }: { name: 'settings' | 'copy' | 'close'; size?:
     </svg>
   )
 }
+function needsSetup({ settings, keys }: AppSettings) {
+  return settings.translation.kind === 'api' && !keys.openai && !keys.groq
+}
+
 export function App() {
   const [session, setSession] = useState(initialDisplay)
   const [settings, setSettings] = useAtom(settingsAtom)
@@ -124,6 +130,9 @@ export function App() {
         case 'settings':
           void refresh().catch(() => console.warn('settings-refresh-failed'))
           break
+        case 'chatgptAccounts':
+          setSnapshot((current) => current && { ...current, chatgptAccounts: event.accounts })
+          break
         case 'copied':
           setCopied(true)
           if (copyTimer.current) clearTimeout(copyTimer.current)
@@ -173,10 +182,19 @@ export function App() {
     document.documentElement.dataset.appearance = settings.appearance
   }, [settings.appearance])
   useEffect(() => {
-    if (session.kind === 'error' && session.missingKeys) setSettingsOpen(true)
-  }, [session.kind])
+    if (!snapshot || !needsSetup(snapshot) || snapshot.chatgptAccounts?.length !== 0) return
+    const key = 'translation-setup-shown'
+    if (!localStorage.getItem(key)) {
+      localStorage.setItem(key, 'shown')
+      setSettingsOpen(true)
+    }
+  }, [snapshot])
+  useEffect(() => {
+    if (session.kind === 'error' && session.action === 'settings') setSettingsOpen(true)
+  }, [session.kind, session.generation])
   useEffect(() => {
     lastEscape.current = null
+    if (!settingsOpen) draftInput.current?.focus({ preventScroll: true })
   }, [settingsOpen])
   const copy = (side: Side = 'target') => {
     void window.yakusu
@@ -212,6 +230,7 @@ export function App() {
           lastEscape.current = { generation: state.generation, time }
         }
       }
+      if (settingsOpen) return
       if (event.metaKey && event.key.toLowerCase() === 'n' && 'source' in latest.current) {
         event.preventDefault()
         startOver()
@@ -240,6 +259,10 @@ export function App() {
   }
   const sendShortcutLabel = formatSendKey(settings.sendKey)
   const quickShortcutLabel = formatShortcut(snapshot?.shortcuts.quick.accelerator ?? 'Command+U')
+  const method = settings.translation
+  const planReady =
+    method.kind === 'chatgpt' &&
+    snapshot?.chatgptAccounts?.some((a) => a.id === method.accountId && a.status === 'ready')
   const statusDotClass = busy
     ? 'status-dot working'
     : session.kind === 'done' && targetText
@@ -251,7 +274,7 @@ export function App() {
 
   return (
     <div className={`app ${visible ? '' : 'hidden-app'}`}>
-      <header className="header">
+      <header className="header" inert={settingsOpen}>
         <div className="direction-bar">
           {'direction' in session ? (
             <>
@@ -272,6 +295,19 @@ export function App() {
           )}
         </div>
         <div className="header-actions">
+          {snapshot && needsSetup(snapshot) && (
+            <button className="header-btn" onClick={() => setSettingsOpen(true)}>
+              翻訳方法を設定
+            </button>
+          )}
+          {method.kind === 'chatgpt' &&
+            (planReady ? (
+              <UsageLink className="header-btn plan-usage">ChatGPTプラン · 使用量</UsageLink>
+            ) : (
+              <button className="header-btn" onClick={() => setSettingsOpen(true)}>
+                ChatGPTの連携を確認
+              </button>
+            ))}
           {'source' in session && (
             <button className="header-btn" title="新しい文章を入力 ⌘N" onClick={startOver}>
               <span>新しい文章</span>
@@ -305,12 +341,16 @@ export function App() {
       </div>
 
       {missingPermissions && (
-        <button className="permission-banner" onClick={() => setSettingsOpen(true)}>
+        <button
+          className="permission-banner"
+          disabled={settingsOpen}
+          onClick={() => setSettingsOpen(true)}
+        >
           選択した文章をショートカットで翻訳するには、アクセシビリティ権限を許可してください →
         </button>
       )}
 
-      <main className="canvas" aria-label="翻訳の結果" aria-busy={busy}>
+      <main className="canvas" aria-label="翻訳の結果" aria-busy={busy} inert={settingsOpen}>
         {connectionError && (
           <p role="alert" className="error-card">
             {connectionError}
@@ -344,16 +384,18 @@ export function App() {
             {session.kind === 'error' && (
               <div role="alert" className="error-card">
                 <p>{session.message}</p>
-                {session.missingKeys ? (
+                {session.action === 'settings' && (
                   <button className="error-action-btn" onClick={() => setSettingsOpen(true)}>
                     設定をひらく
                   </button>
-                ) : (
-                  session.retryable && (
-                    <button className="error-action-btn" onClick={() => submit(session.source)}>
-                      もう一度
-                    </button>
-                  )
+                )}
+                {session.action === 'usage' && (
+                  <UsageLink className="error-action-btn">使用量を確認</UsageLink>
+                )}
+                {session.action !== 'none' && (
+                  <button className="error-action-btn" onClick={() => submit(session.source)}>
+                    もう一度
+                  </button>
                 )}
               </div>
             )}
@@ -365,7 +407,7 @@ export function App() {
         )}
       </main>
 
-      <footer className="footer">
+      <footer className="footer" inert={settingsOpen}>
         <div className="footer-left">
           <span className={statusDotClass} aria-hidden="true" />
           {busy ? (
@@ -410,10 +452,7 @@ export function App() {
       {settingsOpen && snapshot && (
         <SettingsPanel
           snapshot={{ ...snapshot, settings }}
-          onClose={() => {
-            setSettingsOpen(false)
-            draftInput.current?.focus({ preventScroll: true })
-          }}
+          onClose={() => setSettingsOpen(false)}
           onSave={applySnapshot}
         />
       )}
@@ -431,6 +470,16 @@ function SettingsPanel({
   onSave: (value: AppSnapshot) => void
 }) {
   const [changes, setChanges] = useState<SettingsPatch>({})
+  const [method, setMethod] = useState<Settings['translation'] | null>(
+    needsSetup(snapshot) && snapshot.chatgptAccounts ? null : snapshot.settings.translation,
+  )
+  const usingPlan = method?.kind !== 'api'
+  const changeMethod = method && !sameTranslation(method, snapshot.settings.translation)
+  const canSave =
+    method &&
+    (method.kind === 'api' ||
+      snapshot.chatgptAccounts?.some((a) => a.id === method.accountId && a.status === 'ready') ||
+      (!changeMethod && Object.keys(changes).length > 0))
   const draft = applySettingsPatch(snapshot.settings, changes)
   const [groq, setGroq] = useState(''),
     [openai, setOpenai] = useState('')
@@ -507,6 +556,7 @@ function SettingsPanel({
     finishRecording()
   }
   const save = async () => {
+    if (!method || !canSave) return
     setSaving(true)
     setMessage('')
     try {
@@ -514,7 +564,10 @@ function SettingsPanel({
         ...(groq.trim() ? { groq } : {}),
         ...(openai.trim() ? { openai } : {}),
       }
-      const next = await window.yakusu.saveSettings({ settings: changes, keys })
+      const next = await window.yakusu.saveSettings({
+        settings: changeMethod ? { ...changes, translation: method } : changes,
+        keys: usingPlan ? {} : keys,
+      })
       onSave(next)
       setChanges({})
       setGroq('')
@@ -543,6 +596,78 @@ function SettingsPanel({
           </button>
         </div>
         <div className="settings-body" inert={saving}>
+          <h2 id="translation-method">翻訳方法</h2>
+          <div
+            className="translation-method"
+            role="radiogroup"
+            aria-labelledby="translation-method"
+          >
+            <label>
+              <input
+                type="radio"
+                name="method"
+                value="api"
+                checked={!usingPlan}
+                onChange={() => {
+                  setMethod({ kind: 'api' })
+                  setMessage('')
+                }}
+              />
+              APIキー
+            </label>
+            <label>
+              <input
+                type="radio"
+                name="method"
+                value="chatgpt"
+                checked={usingPlan}
+                onChange={() => {
+                  setMethod(
+                    snapshot.settings.translation.kind === 'chatgpt'
+                      ? snapshot.settings.translation
+                      : null,
+                  )
+                  setMessage('')
+                }}
+              />
+              ChatGPTプラン
+            </label>
+          </div>
+          {usingPlan ? (
+            <ChatGPTSettings
+              accounts={snapshot.chatgptAccounts}
+              saved={snapshot.settings.translation}
+              selection={method}
+              onSelect={setMethod}
+            />
+          ) : (
+            <>
+              <p className="method-copy">
+                OpenAIを優先し、利用できないときは設定済みのGroqに送信します。APIの利用料はChatGPTプランと別です。
+              </p>
+              <label className="key-field">
+                OpenAI <span>{snapshot.keys.openai ? '設定済み' : '未設定'}</span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={openai}
+                  onChange={(event) => setOpenai(event.target.value)}
+                  placeholder="新しいキーを入力"
+                />
+              </label>
+              <label className="key-field">
+                Groq <span>{snapshot.keys.groq ? '設定済み' : '未設定'}</span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={groq}
+                  onChange={(event) => setGroq(event.target.value)}
+                  placeholder="予備のキーを入力"
+                />
+              </label>
+            </>
+          )}
+
           <h2>ショートカット</h2>
           {(['quick', 'open'] as const).map((key, index) => (
             <div className="shortcut-setting" key={key}>
@@ -611,31 +736,6 @@ function SettingsPanel({
             </select>
           </label>
 
-          <h2>APIキー</h2>
-          <p className="muted small">
-            キーはMacの暗号化機能で保存します。文章は翻訳先のプロバイダへ直接送ります。
-          </p>
-          <label className="key-field">
-            Groq <span>{snapshot.keys.groq ? '設定済み' : '未設定'}</span>
-            <input
-              type="password"
-              autoComplete="off"
-              value={groq}
-              onChange={(event) => setGroq(event.target.value)}
-              placeholder="新しいキーを入力"
-            />
-          </label>
-          <label className="key-field">
-            OpenAI <span>{snapshot.keys.openai ? '設定済み' : '未設定'}</span>
-            <input
-              type="password"
-              autoComplete="off"
-              value={openai}
-              onChange={(event) => setOpenai(event.target.value)}
-              placeholder="予備のキーを入力"
-            />
-          </label>
-
           <h2>選択した文章を使う</h2>
           <p className="small muted">
             {snapshot.permissions.accessibility && snapshot.permissions.postEvent
@@ -662,7 +762,7 @@ function SettingsPanel({
             onClick={() => {
               void save().catch(() => setMessage('保存できませんでした。もう一度お試しください'))
             }}
-            disabled={saving}
+            disabled={saving || !canSave}
           >
             {saving ? '保存中…' : '保存する'}
           </button>

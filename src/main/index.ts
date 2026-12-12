@@ -19,20 +19,23 @@ import { parseEnv } from 'node:util'
 import { z } from 'zod'
 import { HelperClient } from './helper'
 import { SettingsStore } from './settings'
-import { ProviderError, ProviderService } from './provider'
+import { ProviderError, ProviderService, type Fetcher, type TranslationInput } from './provider'
+import { ChatGPTAuth, ChatGPTAuthError } from './chatgpt-auth'
+import { ChatGPTProvider, ChatGPTResponseError } from './chatgpt-provider'
 import { buildPrompt, buildSentencePrompt, directionFromText } from '../shared/prompts'
 import { taggedInput } from '../shared/segment'
-import type { SessionStart } from '../shared/session'
+import type { Failure, SessionStart } from '../shared/session'
 import { TranslationState, type TranslationRequest } from './translation-state'
 import {
   channels,
   type AppEvent,
   type AppSnapshot,
+  type ChatGPTResult,
   type IPCResponse,
   type RequestChannel,
 } from '../shared/ipc'
 import { requestSchemas, type IPCRequest, type Side } from '../shared/ipc-requests'
-import type { ShortcutStatus, Permissions } from '../shared/settings'
+import { sameTranslation, type ShortcutStatus, type Permissions } from '../shared/settings'
 import { keyUpdatesSchema } from '../shared/settings-schema'
 
 app.setName('Yakusu')
@@ -43,6 +46,8 @@ let store: SettingsStore
 let appliedLoginItem: boolean | undefined
 let helper: HelperClient
 let provider: ProviderService
+let chatgptAuth: ChatGPTAuth | undefined
+let chatgpt: ChatGPTProvider
 const translation = new TranslationState(emit)
 let helperMayOwnClipboard = false
 let permissions: Permissions = { accessibility: false, postEvent: false }
@@ -229,7 +234,7 @@ function ownSelection() {
 async function quickTranslate() {
   const shortcutStarted = performance.now()
   if (helperMayOwnClipboard || translation.session.kind === 'capturing') return
-  provider.warm()
+  warmAPI()
   const own = window.isFocused()
   const ownText = own ? ownSelection() : null
   const context = begin({ kind: 'capture' }, shortcutStarted)
@@ -262,16 +267,71 @@ async function quickTranslate() {
     }
   }
 }
-const providerFailureMessages = {
-  keys: 'APIキーを設定すると翻訳できます',
-  refused: 'この内容は翻訳できませんでした',
-  truncated: '通信が途中で切れました。もう一度お試しください',
-  network: '接続できませんでした。少し待ってお試しください',
-  api: '接続できませんでした。少し待ってお試しください',
-} satisfies Record<ProviderError['code'], string>
-const sentenceFailureMessages = {
-  ...providerFailureMessages,
-  refused: 'この文は翻訳できませんでした',
+
+type FailureCode = ProviderError['code'] | Exclude<ChatGPTAuthError['code'], 'cancelled'>
+const failures = {
+  keys: { message: '設定でChatGPTプランを選ぶか、APIキーを入力してください', action: 'settings' },
+  auth: {
+    message:
+      '設定でChatGPTにサインインし直してください。連携済みの場合は一度サインアウトしてください',
+    action: 'settings',
+  },
+  registration: {
+    message:
+      'OpenAIがこの登録を受け付けませんでした。登録をやり直すには、サインアウト後に「このMacから登録を削除」を選んでください。',
+    action: 'settings',
+  },
+  consent: { message: '設定でChatGPTプランの利用を許可してください', action: 'settings' },
+  storage: {
+    message: 'ChatGPTの認証情報を読み書きできません。キーチェーンを確認してください',
+    action: 'settings',
+  },
+  limit: { message: 'ChatGPTプランまたはYakusuの利用上限に達しました', action: 'usage' },
+  restricted: {
+    message: 'このアカウントやワークスペースではChatGPTプランを利用できません',
+    action: 'settings',
+  },
+  model: {
+    message: 'このモデルは利用できません。設定でモデルを選び直してください',
+    action: 'settings',
+  },
+  refused: { message: 'この内容は翻訳できませんでした', action: 'none' },
+  truncated: { message: '通信が途中で切れました。もう一度お試しください', action: 'retry' },
+  network: { message: '接続できませんでした。少し待ってお試しください', action: 'retry' },
+  api: { message: '接続できませんでした。少し待ってお試しください', action: 'retry' },
+} satisfies Record<FailureCode, Failure>
+
+function failureCode(error: unknown): FailureCode {
+  if (traceEnabled && error instanceof ChatGPTResponseError)
+    log('chatgpt-response ' + JSON.stringify(error.diagnostic))
+  if (error instanceof ProviderError) return error.code
+  if (error instanceof ChatGPTAuthError) return error.code === 'cancelled' ? 'auth' : error.code
+  return 'network'
+}
+
+function auth() {
+  if (quitting) throw new ChatGPTAuthError('cancelled')
+  if (!chatgptAuth) throw new ProviderError('storage')
+  return chatgptAuth
+}
+
+function warmAPI() {
+  if (store.get().translation.kind === 'api') provider.warm()
+}
+
+function requestTranslation(job: TranslationInput) {
+  const method = store.get().translation
+  return method.kind === 'chatgpt' ? chatgpt.translate(method, job) : provider.translate(job)
+}
+
+async function chatgptResult<T>(run: () => Promise<T>): Promise<ChatGPTResult<T>> {
+  try {
+    return { ok: true, value: await run() }
+  } catch (error) {
+    if (error instanceof ChatGPTAuthError && error.code === 'cancelled')
+      return { ok: false, message: 'サインインをキャンセルしました' }
+    return { ok: false, message: failures[failureCode(error)].message }
+  }
 }
 
 async function translate(source: string, capture?: TranslationRequest & { current: Trace }) {
@@ -295,11 +355,11 @@ async function translate(source: string, capture?: TranslationRequest & { curren
     finish('empty', current)
     return
   }
-  provider.warm()
+  warmAPI()
   const system = buildPrompt(input, start.direction)
   current.inputChars = input.length
   try {
-    await provider.translate({
+    await requestTranslation({
       input: taggedInput(translation.document),
       system,
       signal,
@@ -321,23 +381,32 @@ async function translate(source: string, capture?: TranslationRequest & { curren
     finish('done', current)
   } catch (error) {
     if (!translation.isCurrent(context)) return
-    const code = error instanceof ProviderError ? error.code : 'network'
+    const code = failureCode(error)
     translation.update(context, {
       kind: 'error',
-      message: providerFailureMessages[code],
-      retryable: code !== 'refused',
-      missingKeys: code === 'keys',
+      ...failures[code],
     })
     finish(code, current)
     log('translation-' + code)
   }
 }
+async function loadChatGPTAuth() {
+  const service = auth()
+  await service.load()
+  return service
+}
+
 async function snapshot(): Promise<AppSnapshot> {
-  await Promise.all([refreshPermissions(), store.unlock()])
+  const [service] = await Promise.all([
+    loadChatGPTAuth().catch(() => null),
+    refreshPermissions(),
+    store.unlock(),
+  ])
   const settings = store.get()
   return {
     settings,
     keys: store.keyAvailability(),
+    chatgptAccounts: service?.accounts() ?? null,
     loginItemPending: appliedLoginItem !== settings.launchAtLogin,
     shortcuts,
     permissions,
@@ -374,7 +443,7 @@ async function translateSentence(
   const { sentenceId } = request
   const prompt = buildSentencePrompt(edit)
   try {
-    await provider.translate({
+    await requestTranslation({
       input: prompt.input,
       system: prompt.system,
       signal: edit.signal,
@@ -387,12 +456,12 @@ async function translateSentence(
   } catch (error) {
     if (!translation.isCurrent(edit))
       return translation.restoresCancelledDraft(edit) ? 'restore-draft' : undefined
-    const code = error instanceof ProviderError ? error.code : 'network'
+    const code = failureCode(error)
     log('sentence-' + code)
     translation.update(edit, {
       kind: 'edit-error',
       sentenceId,
-      message: sentenceFailureMessages[code],
+      message: code === 'refused' ? 'この文は翻訳できませんでした' : failures[code].message,
     })
     return 'restore-draft'
   }
@@ -401,7 +470,7 @@ async function translateSentence(
   translation.update(edit, {
     kind: 'apply',
     sentenceId,
-    refusedMessage: sentenceFailureMessages.refused,
+    refusedMessage: 'この文は翻訳できませんでした',
   })
   if (translation.editFailed(sentenceId)) return 'restore-draft'
 }
@@ -427,12 +496,58 @@ function syncLoginItem() {
 }
 function setupIPC() {
   handleRequest(channels.get, () => snapshot())
+  handleRequest(channels.signIn, ({ accountId }) =>
+    chatgptResult(async () => {
+      const account = await auth().signIn(accountId)
+      if (!quitting && window.isVisible()) bringForward()
+      return account
+    }),
+  )
+  handleRequest(channels.cancelSignIn, () => chatgptAuth?.cancel())
+  handleRequest(channels.unlock, () => chatgptResult(() => auth().retryUnlock()))
+  handleRequest(channels.forget, (id) =>
+    chatgptResult(async () => {
+      const account = auth()
+        .accounts()
+        .find((entry) => entry.id === id)
+      if (!account || (account.status !== 'locked' && account.status !== 'signedOut'))
+        throw new ChatGPTAuthError('auth')
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'warning',
+        message: `「${account.label}」の登録をこのMacから削除しますか？`,
+        detail:
+          'この操作は取り消せません。ChatGPT側の連携は解除されません。必要に応じてChatGPTの設定から解除してください。',
+        buttons: ['キャンセル', '登録を削除'],
+        defaultId: 0,
+        cancelId: 0,
+      })
+      if (response !== 1) return false
+      await auth().forget(id)
+      return true
+    }),
+  )
+  handleRequest(channels.signOut, (id) =>
+    chatgptResult(() => {
+      const method = store.get().translation
+      if (method.kind === 'chatgpt' && method.accountId === id) abort()
+      return auth().signOut(id)
+    }),
+  )
+  handleRequest(channels.models, (id) => chatgptResult(() => chatgpt.models(id)))
   handleRequest(channels.settings, async (update) => {
+    const previous = store.get().translation
+    const method = update.settings?.translation
+    if (
+      method?.kind === 'chatgpt' &&
+      !chatgptAuth?.accounts().some((a) => a.id === method.accountId && a.status === 'ready')
+    )
+      throw new Error(settingsSaveError)
     try {
       await store.save(update)
     } catch {
       throw new Error(settingsSaveError)
     }
+    if (!sameTranslation(previous, store.get().translation)) abort()
     syncLoginItem()
     nativeTheme.themeSource = store.get().appearance
     refreshShortcuts()
@@ -506,7 +621,7 @@ async function createWindow() {
     }
   })
   window.on('focus', () => {
-    provider.warm()
+    warmAPI()
     emit({ kind: 'focusInput' })
     void refreshPermissions()
       .then(() => emit({ kind: 'settings' }))
@@ -519,14 +634,18 @@ async function createWindow() {
   })
   window.on('minimize', () => endShortcutRecording())
   window.webContents.on('destroyed', () => endShortcutRecording())
-  window.webContents.on('render-process-gone', () => endShortcutRecording())
+  window.webContents.on('render-process-gone', () => {
+    chatgptAuth?.cancel()
+    endShortcutRecording()
+  })
   window.webContents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) endShortcutRecording()
   })
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event) => event.preventDefault())
   setupIPC()
-  if (process.env.ELECTRON_RENDERER_URL) await window.loadURL(process.env.ELECTRON_RENDERER_URL)
+  if (!app.isPackaged && process.env.ELECTRON_RENDERER_URL)
+    await window.loadURL(process.env.ELECTRON_RENDERER_URL)
   else await window.loadFile(join(__dirname, '../renderer/index.html'))
 }
 class SettingsLoadError extends Error {}
@@ -584,9 +703,21 @@ async function main() {
     })
   }
   startHelper()
+  const request: Fetcher = (url, init) =>
+    electronSession.defaultSession.fetch(url, {
+      ...init,
+      credentials: 'omit',
+    })
+  chatgptAuth = new ChatGPTAuth(
+    userData,
+    request,
+    (url) => shell.openExternal(url),
+    (accounts) => emit({ kind: 'chatgptAccounts', accounts }),
+  )
+  chatgpt = new ChatGPTProvider((id, signal) => auth().accessToken(id, signal), request)
   provider = new ProviderService(
     (p) => store.key(p),
-    (url, init) => electronSession.defaultSession.fetch(url, init),
+    request,
     (url) => electronSession.defaultSession.preconnect({ url, numSockets: 1 }),
   )
   await createWindow()
@@ -650,17 +781,21 @@ async function main() {
     refreshShortcuts(true)
     ensureOnScreen()
   })
-  powerMonitor.on('shutdown', () => {
-    quitting = true
-    app.quit()
-  })
+  powerMonitor.on('shutdown', () => app.quit())
   screen.on('display-removed', ensureOnScreen)
   screen.on('display-metrics-changed', ensureOnScreen)
   if (!process.argv.includes('--autostart') && !wasOpenedAtLogin) bringForward()
 }
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  const pending = chatgptAuth?.settle()
+  if (pending) {
+    event.preventDefault()
+    if (!quitting) void pending.then(() => app.quit()).catch(() => log('quit-failed'))
+  }
+  if (quitting) return
   quitting = true
   endShortcutRecording()
+  chatgptAuth?.cancel()
   abort()
   globalShortcut.unregisterAll()
   if (window && !window.isDestroyed()) saveWindowBounds()

@@ -569,6 +569,12 @@ a:hover {
   color: var(--accent);
 }
 
+.error-action-btn + .error-action-btn {
+  margin-left: 6px;
+  background: transparent;
+  border-color: transparent;
+}
+
 .provider-note {
   font-size: 11px;
   color: var(--muted);
@@ -813,6 +819,128 @@ input[type='checkbox'] {
 
 .warning {
   color: var(--error-text);
+}
+
+.translation-method {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  margin-bottom: 12px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+
+.translation-method label {
+  position: relative;
+  flex: 1;
+  text-align: center;
+  padding: 4px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.translation-method input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+  opacity: 0;
+}
+
+.translation-method label:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+}
+
+.translation-method label:has(:checked) {
+  background: var(--elevated);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow:
+    0 1px 3px rgb(0 0 0 / 12%),
+    0 0 0 1px var(--line);
+}
+
+.method-copy,
+.plan-privacy {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--ink-2);
+  margin-bottom: 10px;
+}
+
+.plan-privacy {
+  font-size: 11px;
+}
+
+.chatgpt-sign-in {
+  display: block;
+  width: 100%;
+  border-radius: 9px;
+  padding: 8px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--ink);
+  color: var(--bg);
+}
+
+.plan-actions,
+.plan-intro div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.plan-link {
+  font-size: 12px;
+  color: var(--ink-2);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.plan-link:hover {
+  color: var(--accent);
+}
+
+.plan-settings .warning {
+  margin: 10px 0;
+}
+
+.plan-settings select {
+  max-width: 72%;
+}
+
+.plan-intro {
+  margin: auto;
+  background: var(--bg);
+  color: var(--ink);
+  width: min(380px, 90vw);
+  border: none;
+  padding: 22px;
+  box-shadow: var(--shadow-modal);
+  border-radius: 14px;
+}
+
+.plan-intro::backdrop {
+  background: var(--backdrop);
+  backdrop-filter: blur(5px);
+}
+
+.plan-intro h3 {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.plan-intro p {
+  color: var(--ink-2);
+  font-size: 13px;
 }
 
 .key-field {

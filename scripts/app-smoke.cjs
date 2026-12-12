@@ -62,10 +62,16 @@ app.setLoginItemSettings = ({ openAtLogin }) => {
 writeFileSync(join(profile, 'settings.json'), JSON.stringify({ shortcuts: { open: openShortcut } }))
 app.getAppPath = () => root
 app.commandLine.appendSwitch('disable-background-networking')
-process.env.GROQ_API_KEY = 'smoke-fake-groq'
-process.env.OPENAI_API_KEY = 'smoke-fake-openai'
+const keyless = process.argv.includes('--no-api-keys')
+if (keyless) {
+  delete process.env.GROQ_API_KEY
+  delete process.env.OPENAI_API_KEY
+} else {
+  process.env.GROQ_API_KEY = 'smoke-fake-groq'
+  process.env.OPENAI_API_KEY = 'smoke-fake-openai'
+}
 process.env.YAKUSU_SHORTCUT = quickShortcut
-process.env.YAKUSU_TRACE = '1'
+process.env.YAKUSU_TRACE = keyless ? '0' : '1'
 delete process.env.ELECTRON_RENDERER_URL
 const registeredShortcuts = new Map()
 globalShortcut.register = (accelerator, handler) => {
@@ -175,7 +181,10 @@ const saveSettings = (evaluate, settings) =>
 async function checkRequestBoundary(win, evaluate) {
   assert.deepEqual(await evaluate('Object.keys(window.yakusu).sort()'), [
     'abortTranslation',
+    'cancelChatGPTSignIn',
+    'chatGPTModels',
     'copyTranslation',
+    'forgetChatGPT',
     'getApp',
     'getTranslationDisplay',
     'openLink',
@@ -183,10 +192,13 @@ async function checkRequestBoundary(win, evaluate) {
     'replySelection',
     'saveSettings',
     'setShortcutRecording',
+    'signInChatGPT',
+    'signOutChatGPT',
     'startTranslation',
     'subscribe',
     'translateSentence',
     'undoSentence',
+    'unlockChatGPT',
   ])
   const before = await evaluate('window.yakusu.getApp()')
   const persisted = readFileSync(snapshotPath, 'utf8')
@@ -215,6 +227,13 @@ async function checkRequestBoundary(win, evaluate) {
   )
   for (const [channel, ...args] of [
     ['app:get', 1],
+    ['chatgpt:sign-in', { redirect_uri: 'https://example.org' }],
+    ['chatgpt:sign-in', { accountId: null }],
+    ['chatgpt:sign-out', '../other'],
+    ['chatgpt:forget', '../other'],
+    ['chatgpt:unlock', 'other'],
+    ['chatgpt:models', { token: 'fake' }],
+    ['chatgpt:cancel', 1],
     ['translation:display', 1],
     ['translation:start'],
     ['translation:start', { text: 'invalid' }],
@@ -419,11 +438,49 @@ app.once('browser-window-created', (_event, win) => {
   win.webContents.once('did-finish-load', async () => {
     const evaluate = (expression) => win.webContents.executeJavaScript(expression)
     const get = () => evaluate('window.yakusu.getApp()')
+    const checkPlan = () =>
+      require('./chatgpt-smoke.cjs')({
+        evaluate,
+        waitUntil,
+        profile,
+        quick: registeredShortcuts.get(quickShortcut),
+        win,
+      })
     try {
       await waitUntil(() => evaluate('!!document.querySelector("textarea")'))
       assert.equal(await evaluate('document.title'), 'Yakusu')
       assert.equal(win.isFullScreenable(), false)
       assert.deepEqual(win.getMinimumSize(), [900, 580])
+      if (recovery) {
+        await recovery({ get, evaluate, waitUntil })
+        assert.deepEqual(calls, [])
+        assert.deepEqual(unexpectedRequests, [])
+        console.log(
+          'GUI smoke passed: Keychain recovery, sign-out and confirmed registration removal',
+        )
+        clearTimeout(timeout)
+        app.quit()
+        return
+      }
+      if (keyless) {
+        await waitUntil(() => evaluate('!!document.querySelector("[data-oai-siwc-button]")'))
+        assert.deepEqual((await get()).keys, { groq: false, openai: false })
+        assert.equal((await get()).settings.translation.kind, 'api')
+        assert.deepEqual(externalURLs, [])
+        await closeSettings(evaluate)
+        const loaded = once(win.webContents, 'did-finish-load')
+        win.reload()
+        await loaded
+        await waitUntil(() => evaluate('document.body.innerText.includes("翻訳方法を設定")'))
+        assert.equal(await evaluate('!!document.querySelector(".settings-panel")'), false)
+        await checkPlan()
+        assert.deepEqual(calls, [])
+        assert.deepEqual(unexpectedRequests, [])
+        console.log('GUI smoke passed: initial sign-in option and translation without API keys')
+        clearTimeout(timeout)
+        app.quit()
+        return
+      }
       await checkRecording(win, evaluate)
       await evaluate('document.querySelector("button[aria-label=設定]").click(); true')
       await waitUntil(() => evaluate('!!document.querySelector(".settings-panel")'))
@@ -666,6 +723,8 @@ app.once('browser-window-created', (_event, win) => {
       await checkRestored('clearing the duplicate shortcut')
       registeredShortcuts.get(openShortcut)()
       await waitUntil(() => win.isVisible())
+      assert.deepEqual((await get()).keys, { openai: true, groq: true })
+      await checkPlan()
       await checkRendererExit(win, evaluate)
 
       assert.deepEqual(unexpectedRequests, [])
@@ -682,6 +741,9 @@ app.once('browser-window-created', (_event, win) => {
     }
   })
 })
+const recovery = process.argv.includes('--recover-chatgpt')
+  ? require('./chatgpt-recovery-smoke.cjs')(profile)
+  : undefined
 process.on('exit', () => rmSync(profile, { recursive: true, force: true }))
 app
   .whenReady()

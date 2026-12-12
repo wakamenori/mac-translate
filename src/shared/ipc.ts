@@ -1,9 +1,19 @@
 import type { IPCInput } from './ipc-requests'
-import type { Settings, KeyAvailability, Permissions, ShortcutStatus } from './settings'
+import type {
+  ChatGPTAccount,
+  Revocation,
+  Settings,
+  KeyAvailability,
+  Permissions,
+  ShortcutStatus,
+} from './settings'
 import type { TranslationDisplay } from './session'
+export type ChatGPTModel = { slug: string; name: string }
+export type ChatGPTResult<T> = { ok: true; value: T } | { ok: false; message: string }
 export type AppSettings = {
   settings: Settings
   keys: KeyAvailability
+  chatgptAccounts: ChatGPTAccount[] | null
   loginItemPending: boolean
   permissions: Permissions
   shortcuts: ShortcutStatus
@@ -12,6 +22,12 @@ export type AppSnapshot = AppSettings & { translation: TranslationDisplay }
 export const channels = {
   get: 'app:get',
   settings: 'settings:save',
+  signIn: 'chatgpt:sign-in',
+  cancelSignIn: 'chatgpt:cancel',
+  signOut: 'chatgpt:sign-out',
+  unlock: 'chatgpt:unlock',
+  forget: 'chatgpt:forget',
+  models: 'chatgpt:models',
   start: 'translation:start',
   display: 'translation:display',
   abort: 'translation:abort',
@@ -27,6 +43,11 @@ export const channels = {
 type Replies = {
   [channels.get]: AppSnapshot
   [channels.settings]: AppSnapshot
+  [channels.signIn]: ChatGPTResult<ChatGPTAccount>
+  [channels.signOut]: ChatGPTResult<Revocation>
+  [channels.unlock]: ChatGPTResult<void>
+  [channels.forget]: ChatGPTResult<boolean>
+  [channels.models]: ChatGPTResult<ChatGPTModel[]>
   [channels.display]: TranslationDisplay
   [channels.sentence]: 'restore-draft' | void
 }
@@ -40,6 +61,7 @@ export type AppEvent =
   | { kind: 'translation'; display: TranslationDisplay }
   | { kind: 'translationPending'; revision: number }
   | { kind: 'settings' }
+  | { kind: 'chatgptAccounts'; accounts: ChatGPTAccount[] }
   | { kind: 'copied' }
   | { kind: 'focusInput' }
   | { kind: 'openSettings' }
@@ -51,6 +73,12 @@ type BridgeMethod<K extends RequestChannel> = (...args: IPCArgs<K>) => Promise<I
 export type Bridge = {
   getApp: BridgeMethod<typeof channels.get>
   saveSettings: BridgeMethod<typeof channels.settings>
+  signInChatGPT: BridgeMethod<typeof channels.signIn>
+  cancelChatGPTSignIn: BridgeMethod<typeof channels.cancelSignIn>
+  signOutChatGPT: BridgeMethod<typeof channels.signOut>
+  unlockChatGPT: BridgeMethod<typeof channels.unlock>
+  forgetChatGPT: BridgeMethod<typeof channels.forget>
+  chatGPTModels: BridgeMethod<typeof channels.models>
   startTranslation: BridgeMethod<typeof channels.start>
   getTranslationDisplay: BridgeMethod<typeof channels.display>
   abortTranslation: BridgeMethod<typeof channels.abort>

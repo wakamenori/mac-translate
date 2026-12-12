@@ -217,10 +217,9 @@ it('reduces sessions, ignores stale generations and terminal events', () => {
     kind: 'error',
     generation: 2,
     message: 'offline',
-    retryable: true,
-    missingKeys: false,
+    action: 'retry',
   })
-  expect(error).toMatchObject({ kind: 'error', source: 'hello', retryable: true })
+  expect(error).toMatchObject({ kind: 'error', source: 'hello', action: 'retry' })
   expect(sessionReducer(streaming, done).kind).toBe('done')
 })
 it('parses SSE split at every character with comments, CRLF and multiline data', () => {

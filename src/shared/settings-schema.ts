@@ -3,7 +3,26 @@ import { defaultSettings, type Settings } from './settings'
 
 const shortcutSchema = z.string().min(1).max(100)
 const shortcutsSchema = z.object({ quick: shortcutSchema, open: shortcutSchema })
+export const accountIdSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[a-zA-Z0-9_-]+$/)
+export const modelSlugSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[a-zA-Z0-9_.:-]+$/)
+const translationSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('api') }),
+  z.strictObject({
+    kind: z.literal('chatgpt'),
+    accountId: accountIdSchema,
+    model: modelSlugSchema,
+  }),
+])
 export const settingsSchema = z.object({
+  translation: translationSchema.default({ kind: 'api' }),
   shortcuts: shortcutsSchema,
   sendKey: z.enum(['mod-enter', 'enter']),
   launchAtLogin: z.boolean(),
@@ -12,6 +31,7 @@ export const settingsSchema = z.object({
 
 const legacySettingsSchema = z
   .object({
+    translation: settingsSchema.shape.translation.catch(defaultSettings.translation),
     shortcuts: z
       .object({
         quick: shortcutSchema.catch(defaultSettings.shortcuts.quick),
@@ -29,7 +49,7 @@ export function loadSettings(value: unknown): Settings {
 }
 
 export const settingsPatchSchema = settingsSchema
-  .extend({ shortcuts: shortcutsSchema.partial().strict() })
+  .extend({ shortcuts: shortcutsSchema.partial().strict(), translation: translationSchema })
   .partial()
   .strict()
 const keyUpdateSchema = z.string().max(1024).trim().min(1).nullable()
