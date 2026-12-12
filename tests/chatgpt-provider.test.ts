@@ -146,3 +146,19 @@ it('never sends cancelled text after a slow token refresh', async () => {
   await expect(done).rejects.toMatchObject({ name: 'AbortError' })
   expect(request).not.toHaveBeenCalled()
 })
+
+it.each([
+  [{ detail: 'private context' }, 'detail', undefined],
+  [{ error: { ...limit, message: 'private context' } }, 'error', limit.code],
+  [{ error: { code: 'fake-plan-token', param: 'private context' } }, 'error', undefined],
+])('retains only support identifiers from %j', async (body, shape, code) => {
+  const { translate, request } = fixture()
+  request.mockResolvedValueOnce(
+    Response.json(body, { status: 429, headers: { 'x-request-id': 'req_0123456789abcdef' } }),
+  )
+  const failure = await translate().catch((error: unknown) => error)
+  expect(failure).toMatchObject({
+    diagnostic: { status: 429, shape, code, requestId: 'req_0123456789abcdef' },
+  })
+  expect(JSON.stringify(failure)).not.toMatch(/private context|fake-plan-token|Translate me/)
+})

@@ -12,7 +12,8 @@ const listedModel = z.object({
   visibility: z.literal('list'),
 })
 const errorFields = z.object({ code: z.string().nullish(), param: z.string().nullish() })
-const apiError = z.object({ error: errorFields })
+const apiError = z.object({ error: errorFields.optional(), detail: z.string().optional() })
+type ErrorFields = z.infer<typeof errorFields>
 const streamEvent = z.object({
   type: z.string(),
   delta: z.unknown().optional(),
@@ -35,25 +36,45 @@ function parseEvent(data: string) {
   }
 }
 
-function failure(status: number, error?: z.infer<typeof errorFields> | null) {
+function failureCode(status: number, error?: ErrorFields) {
   const code = error?.code
-  if (code === 'subscription_sharing_usage_limit_exceeded')
-    return new ProviderError('limit', status)
-  if (status === 401 || code === 'subscription_sharing_invalid_user')
-    return new ProviderError('auth', status)
-  if (status === 403 || code === 'subscription_sharing_user_not_eligible')
-    return new ProviderError('restricted', status)
-  if (error?.param === 'model' || code === 'model_not_found')
-    return new ProviderError('model', status)
+  if (code === 'subscription_sharing_usage_limit_exceeded') return 'limit'
+  if (status === 401 || code === 'subscription_sharing_invalid_user') return 'auth'
+  if (status === 403 || code === 'subscription_sharing_user_not_eligible') return 'restricted'
+  if (error?.param === 'model' || code === 'model_not_found') return 'model'
   if (status === 429 || status >= 500 || code === 'subscription_sharing_usage_unavailable')
-    return new ProviderError('network', status)
-  return new ProviderError('api', status)
+    return 'network'
+  return 'api'
+}
+
+export class ChatGPTResponseError extends ProviderError {
+  readonly diagnostic
+
+  constructor(
+    response: Response,
+    shape: 'error' | 'detail' | 'stream' | 'other',
+    error?: ErrorFields,
+  ) {
+    super(failureCode(response.status, error), response.status)
+    const code = error?.code
+    const requestId = response.headers.get('x-request-id')
+    this.diagnostic = {
+      status: response.status,
+      shape,
+      requestId: requestId?.match(/^req_[a-zA-Z0-9_-]{8,96}$/)?.[0],
+      code: code?.match(
+        /^(?:(?:subscription_sharing|chatpass_v2)_[a-z_]{1,64}|model_not_found|rate_limit_exceeded)$/,
+      )?.[0],
+      param: error?.param?.match(/^(?:model|input|instructions|stream|store)$/)?.[0],
+    }
+  }
 }
 
 async function checkResponse(response: Response) {
   if (response.ok) return
-  const body = apiError.safeParse(await response.json().catch(() => null))
-  throw failure(response.status, body.data?.error)
+  const { data } = apiError.safeParse(await response.json().catch(() => null))
+  const shape = data?.error ? 'error' : data?.detail !== undefined ? 'detail' : 'other'
+  throw new ChatGPTResponseError(response, shape, data?.error)
 }
 
 export class ChatGPTProvider {
@@ -136,7 +157,11 @@ export class ChatGPTProvider {
           )
         case 'response.failed':
         case 'error':
-          throw failure(response.status, event.response?.error ?? event.error ?? event)
+          throw new ChatGPTResponseError(
+            response,
+            'stream',
+            event.response?.error ?? event.error ?? event,
+          )
       }
     }
     throw new ProviderError('truncated')
