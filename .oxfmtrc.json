@@ -3,5 +3,5 @@
   "semi": false,
   "singleQuote": true,
   "sortPackageJson": false,
-  "ignorePatterns": ["docs/code-quality-plan.md", "package-lock.json"]
+  "ignorePatterns": ["package-lock.json"]
 }
