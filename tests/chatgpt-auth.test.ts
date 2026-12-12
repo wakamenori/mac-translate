@@ -486,6 +486,7 @@ it.each<[string, () => void]>([
   ['multiple audiences without azp', () => (openAI.claims = { aud: ['oaiapp_1', 'other'] })],
   ['authorized party', () => (openAI.claims = { azp: 'oaiapp_other' })],
   ['expiry', () => (openAI.claims = { exp: Math.floor(Date.now() / 1000) - 1 })],
+  ['not-before time', () => (openAI.claims = { nbf: Math.floor(Date.now() / 1000) + 60 })],
   ['nonce', () => (openAI.claims = { nonce: 'replayed' })],
   ['subject', () => (openAI.claims = { sub: '' })],
   ['signature', () => (openAI.key = foreignKey.privateKey)],
@@ -495,6 +496,14 @@ it.each<[string, () => void]>([
   await expect(auth.signIn()).rejects.toMatchObject({ code: 'auth' })
   expect(auth.accounts()).toEqual([])
   expect((await start()).accounts()).toEqual([])
+})
+
+it('accepts a signed ID token when the local clock is five seconds behind', async () => {
+  const auth = await start()
+  const issued = Math.floor(Date.now() / 1000) + 5
+  openAI.claims = { iat: issued, nbf: issued }
+  const account = await auth.signIn()
+  expect(await auth.accessToken(account.id, live())).toBe('access-1')
 })
 
 it('reports unreachable signing keys as a network error', async () => {
@@ -607,13 +616,17 @@ it('stops inference if refresh drops the plan grant', async () => {
   expect((await start()).accounts()).toEqual([{ ...account, status: 'consent' }])
 })
 
-async function issueRefreshID(subject: string, key = signingKey.privateKey) {
-  const renewed = await new SignJWT({})
+async function issueRefreshID(
+  subject: string,
+  key = signingKey.privateKey,
+  claims: JWTPayload = {},
+) {
+  const renewed = await new SignJWT(claims)
     .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
     .setIssuer(issuer)
     .setAudience(openAI.clientId)
     .setSubject(subject)
-    .setIssuedAt()
+    .setIssuedAt(claims.iat)
     .setExpirationTime('1h')
     .sign(key)
   openAI.overrides.set(tokenURL, () =>
@@ -637,6 +650,17 @@ it('uses the renewed ID token only after verifying its identity', async () => {
   openAI.overrides.clear()
   await (await start()).signIn(account.id)
   expect(openAI.opened[1]?.get('id_token_hint')).toBe(renewed)
+})
+
+it('keeps the rotated token when the clock trails the issuer on refresh', async () => {
+  const auth = await start()
+  const account = await auth.signIn()
+  expireAccessTokens()
+  const issued = Math.floor(Date.now() / 1000) + 5
+  await issueRefreshID(openAI.subject, signingKey.privateKey, { iat: issued, nbf: issued })
+  expect(await auth.accessToken(account.id, live())).toBe('new')
+  await (await start()).signOut(account.id)
+  expect(openAI.forms(revokeURL)[0]?.token).toBe('rotated')
 })
 
 it.each(['subject', 'signature'])('stops using a session with a bad refreshed %s', async (what) => {

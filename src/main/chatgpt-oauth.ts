@@ -11,6 +11,7 @@ const metadataEndpoint = `${issuer}/.well-known/openid-configuration`
 const resource = 'https://api.openai.com/v1'
 export const registrationClientId = 'dynamic_agent_client'
 const requestTimeout = 15_000
+const notBeforeLeewaySeconds = 30
 const revocationDelays = [0, 500, 1_500]
 
 export const planScopes = ['resource.invoke', 'chatgpt.tokens.use.direct']
@@ -62,6 +63,7 @@ const refusalSchema = z.object({
 })
 const claimsSchema = z.object({
   sub: z.string().min(1),
+  exp: z.number().refine((seconds) => seconds * 1_000 > Date.now()),
   nonce: z.string().optional(),
   azp: z.string().optional(),
   email: z.string().min(1).optional().catch(undefined),
@@ -226,6 +228,7 @@ export class ChatGPTOAuth {
         issuer,
         audience: clientId,
         algorithms: ['RS256'],
+        clockTolerance: notBeforeLeewaySeconds,
         requiredClaims: ['sub', 'iat', 'exp'],
       })
       const claims = claimsSchema.parse(payload)
