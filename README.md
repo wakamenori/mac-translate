@@ -2,6 +2,20 @@
 
 Yakusuは、読んでいる文章を選択したまま呼び出せるmacOS向けの翻訳アプリです。⌘Uで選択した文章を取り込み、左に英語、右に日本語を行ごとに並べて表示します。どちらの文もその場で編集でき、修正した文を再翻訳して反対側に反映できます。入力にかなや漢字が含まれていれば英語へ、それ以外は日本語へ翻訳します。
 
+## ChatGPTプランで翻訳する
+
+1. Yakusuで⌘,を押し、「翻訳方法」で「ChatGPTプラン」を選びます。APIキーも登録済みアカウントもない場合は、初回起動時にこの画面が開きます。
+2. 「ChatGPT で続行」を押します。ブラウザで使いたいアカウントにサインインし、Yakusuにプランの利用を許可します。
+3. Yakusuに戻り、モデルを選んで「保存する」を押します。⌘U、全文翻訳、編集した文の再翻訳に同じアカウントとモデルを使います。
+
+APIキーは不要です。[OpenAIの公式サインイン](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)を使い、このMacで本人が許可したプランの利用枠を消費します。対象プランや利用できるモデルはアカウントやワークスペースの設定によって異なります。プランの利用を許可しなかった場合は、同じアカウントで「ChatGPT で続行」を押すと、改めて許可できます。
+
+別のアカウントを使うには「アカウント」で登録を選ぶか、「別のアカウントを追加」を選んでサインインします。利用枠の共有や上限回避のための切り替えは[OpenAIの利用規約](https://openai.com/ja-JP/policies/sign-in-with-chatgpt-terms/)で禁止されています。
+
+上限に達したら、画面上部の「使用量」から[ChatGPTの利用状況](https://chatgpt.com/settings/usage)を確認してください。[クレジットの使用を許可している場合](https://help.openai.com/ja-jp/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)は、プランの利用枠を使い切った後にクレジットを消費することがあります。翻訳が失敗しても、APIキーや別のアカウントでは再送しません。APIキーで翻訳するには、「翻訳方法」を「APIキー」に変更して保存します。
+
+「サインアウト」を押すと、そのアカウントのトークンの失効を要求し、このMacからトークンを削除します。次回のサインイン用にアカウントの表示情報と登録IDを残します。連携自体を解除するには、ChatGPTの「設定」→「セキュリティとログイン」でYakusuの接続を解除します。
+
 ## 起動とビルド
 
 Apple Silicon、macOS 27、Node 26、npm、Xcode Command Line Toolsを使います。
@@ -25,7 +39,9 @@ npm run install:app
 
 アプリは`dist/mac-arm64/Yakusu.app`にできます。公証はしません。`npm run dist`の最後に`scripts/sign.sh`が、`.signing/`に置いた自己署名の証明書でアプリを署名します。証明書は初回に作られ、以後は同じものを使います。ビルドし直して入れ替えます。`npm run install:app`はビルドしたアプリを`/Applications/Yakusu.app`に入れ替えて起動します。実行中のYakusuは先に終了します。`dev`は`.env`の`GROQ_API_KEY`と`OPENAI_API_KEY`を読みます。Electronの初回ダウンロードも行い、開発環境にある`ELECTRON_RUN_AS_NODE`を除いて起動します。
 
-OpenAIの`gpt-6-luna`を優先します。Groqキーがあれば、OpenAIキーがない場合や、応答の表示前にOpenAI側でレート制限や通信エラーが起きた場合に`openai/gpt-oss-120b`を使います。キーは設定画面で保存できます。ビルドしたアプリへ`.env`から取り込む場合は、Yakusuを終了して実行します。
+### APIキーで翻訳する
+
+従来の設定では「APIキー」を使います。OpenAIの`gpt-6-luna`を優先し、Groqキーがあれば、OpenAIキーがない場合や、応答の表示前にOpenAI側でレート制限や通信エラーが起きた場合に`openai/gpt-oss-120b`を使います。キーは設定画面で保存できます。ビルドしたアプリへ`.env`から取り込む場合は、Yakusuを終了して実行します。取り込みだけでは翻訳方法は変わりません。
 
 ```sh
 env -u ELECTRON_RUN_AS_NODE dist/mac-arm64/Yakusu.app/Contents/MacOS/Yakusu --import-env "$PWD/.env"
@@ -87,18 +103,21 @@ open "$app" --args "--user-data-dir=$profile"
 
 ## データの扱い
 
-翻訳する文章は、設定したAPIキーを使ってGroqまたはOpenAIに送信します。
+ChatGPTプランを選ぶと、原文をOpenAIのResponses APIに直接送ります。編集した文を再翻訳するときは、文脈として前後の原文と訳文も最大2文ずつ送ります。APIキーを選んだ場合の送信先はOpenAIまたはGroqです。
 
 `~/Library/Application Support/Yakusu/`に保存します。
 
 | ファイル                 | 内容                                                                                                        |
 | ------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | `settings.snapshot.json` | キー操作、外観などの設定と、Electronの非同期safeStorageで暗号化したAPIキー。暗号鍵はmacOSキーチェーンで管理 |
+| `chatgpt-accounts.json`  | このMacの登録用ID、アカウントを区別するローカルID、safeStorageで暗号化したアカウント情報とトークン          |
 | `window.json`            | 最後に隠したとき・終了したときの位置と大きさ                                                                |
 | `app.log`                | ショートカット登録失敗などの短い診断コード                                                                  |
 | `trace.jsonl`            | `YAKUSU_TRACE=1`で起動した場合の翻訳時間                                                                    |
 
 `settings.json`と`keys.enc.json`を使っていた場合は、新しい形式へ移行します。移行に失敗した場合は旧ファイルから引き続き設定を読み込み、次回起動時に保存を再試行します。ログイン時の起動は、設定を保存した後にmacOSへ反映します。反映できなかった場合は設定画面に表示し、次回起動時に再試行します。
+
+`YAKUSU_TRACE=1`のとき、ChatGPTへのリクエストが失敗すると、`app.log`にHTTPステータス、エラーの形式、取得できたリクエストIDやエラーコードなどの診断情報も記録します。エラー本文や認証トークンは記録しません。
 
 トレースは1セッション1行です。`times`はショートカット処理または送信処理の開始からのmsで、`captureStart`、`captureEnd`、`windowShown`、`requestSent`、`responseHeaders`、`firstToken`、`done`を記録します。該当しない段階の項目はありません。モデル、文字数、結果コードも記録します。原文、訳文、APIキーは記録しません。`firstToken`は文番号タグを含む最初の本文トークンで、最初に表示された訳文の時刻とは異なります。
 
@@ -112,9 +131,9 @@ env -u ELECTRON_RUN_AS_NODE npx electron scripts/translation-smoke.cjs
 node scripts/import-smoke.mjs
 ```
 
-GUI、翻訳、キー取り込みのスモークは`npm run build`の後に実行します。それぞれ一時プロファイルを使います。`npm run smoke`では模擬APIで翻訳の基本操作を確認し、設定保存とログイン項目の反映失敗も検証します。翻訳スモークでは、中断後に遅れて届く応答や、連続した入力に対する画面の表示を確認します。キー取り込みのスモークでは、旧形式からの移行、アプリ起動中の取り込み拒否、再起動後のキー復号を確認します。
+GUI、翻訳、キー取り込みのスモークは`npm run build`の後に実行します。それぞれ一時プロファイルを使います。`npm run smoke`では模擬APIで翻訳の基本操作を確認し、設定保存とログイン項目の反映失敗も検証します。ChatGPTの認証はテスト用の署名鍵とローカルのコールバックで再現します。キーの有無の両方で、利用許可、モデル選択、上限到達、再ログイン、同じメールアドレスのアカウントの切り替えを確認します。キーを登録した場合はAPIキーへの切り替えも確認します。実際のプランは消費しません。翻訳スモークでは、中断後に遅れて届く応答や、連続した入力に対する画面の表示を確認します。キー取り込みのスモークでは、旧形式からの移行、アプリ起動中の取り込み拒否、再起動後のキー復号を確認します。
 
-## 実APIでの確認
+## APIキーでの接続確認
 
 モデル、リクエスト形式、応答パーサーを変更したときや、プロバイダの不調を調べるときは、`npm run build` を実行し、`.env` にAPIキーを設定して `npm run live-check` を手動で実行します。固定の5例文を2周試します。1周だけ実行するには `npm run live-check -- 1` を使います。
 
