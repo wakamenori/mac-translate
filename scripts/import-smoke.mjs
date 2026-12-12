@@ -178,14 +178,15 @@ async function withGUI(args, inspect) {
 
 try {
   mkdirSync(profile)
-  const preferences = {
+  const legacyPreferences = {
     appearance: 'dark',
     sendKey: 'enter',
     launchAtLogin: true,
     shortcuts: { quick: 'Command+U', open: 'Command+Alt+Shift+F12' },
   }
+  const preferences = { ...legacyPreferences, translation: { kind: 'api' } }
   const legacySettings = {
-    ...preferences,
+    ...legacyPreferences,
     yourLanguage: 'pt-BR',
     translationLanguage: 'en',
     keys: { groq: false, openai: true },

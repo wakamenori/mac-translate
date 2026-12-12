@@ -7,7 +7,9 @@ import type {
 } from './settings-schema'
 
 export type Settings = z.infer<typeof settingsSchema>
+export type ChatGPTSelection = Extract<Settings['translation'], { kind: 'chatgpt' }>
 export const defaultSettings: Settings = {
+  translation: { kind: 'api' },
   shortcuts: { quick: 'Command+U', open: 'Command+Control+J' },
   sendKey: 'mod-enter',
   launchAtLogin: false,
@@ -20,6 +22,7 @@ export type SettingsUpdate = z.infer<typeof settingsUpdateSchema>
 
 export function applySettingsPatch(settings: Settings, patch: SettingsPatch = {}): Settings {
   return {
+    translation: patch.translation ?? settings.translation,
     shortcuts: {
       quick: patch.shortcuts?.quick ?? settings.shortcuts.quick,
       open: patch.shortcuts?.open ?? settings.shortcuts.open,

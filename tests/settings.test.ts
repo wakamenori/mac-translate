@@ -129,6 +129,7 @@ it('preserves both old files after a failed migration and carries forward each v
   expect(readdirSync(profile)).toEqual(['settings.snapshot.json'])
   const reopened = await reopen()
   expect(reopened.get()).toEqual({
+    translation: { kind: 'api' },
     shortcuts: { quick: 'Command+Shift+1', open: 'Command+Control+J' },
     sendKey: 'enter',
     launchAtLogin: true,
@@ -136,6 +137,42 @@ it('preserves both old files after a failed migration and carries forward each v
   })
   expect(reopened.keyAvailability()).toEqual({ groq: true, openai: false })
   expect(reopened.key('groq')).toBe('fake-legacy')
+})
+
+it('keeps the billing choice through an upgrade, unrelated edits and API key imports', async () => {
+  const settings = {
+    shortcuts: defaultSettings.shortcuts,
+    appearance: 'dark',
+    sendKey: 'enter',
+    launchAtLogin: false,
+  }
+  writeFileSync(snapshotFile, JSON.stringify({ version: 1, settings, encryptedKeys: {} }))
+  const store = await reopen()
+  expect(store.get()).toEqual({ ...settings, translation: { kind: 'api' } })
+  const translation = { kind: 'chatgpt', accountId: 'local-account', model: 'plan-model' }
+  const update = (settings: unknown) => settingsUpdateSchema.parse({ settings, keys: {} })
+  await store.save(update({ translation }))
+  await store.save(update({ appearance: 'light' }))
+  await store.save({ keys: { openai: 'fake-openai' } })
+  const restarted = await reopen()
+  expect(restarted.get().translation).toEqual(translation)
+  await restarted.save(update({ translation: { kind: 'api' } }))
+  expect((await reopen()).key('openai')).toBe('fake-openai')
+  expect((await reopen()).get().translation).toEqual({ kind: 'api' })
+})
+
+it('rejects partial plan settings, unknown providers and credentials in the selector', () => {
+  for (const translation of [
+    { kind: 'chatgpt', accountId: 'local' },
+    { kind: 'chatgpt', model: 'gpt' },
+    { kind: 'chatgpt', model: 'gpt', accountId: 'local', token: 'fake' },
+    { kind: 'api', model: 'gpt' },
+    { kind: 'custom' },
+  ]) {
+    expect(settingsUpdateSchema.safeParse({ settings: { translation }, keys: {} }).success).toBe(
+      false,
+    )
+  }
 })
 
 it('loads existing snapshots and drops obsolete language settings', async () => {
