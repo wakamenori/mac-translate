@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { channels, type RequestChannel } from './ipc'
-import { settingsUpdateSchema } from './settings-schema'
+import { accountIdSchema, settingsUpdateSchema } from './settings-schema'
 
 const translationText = z.string().max(1000000)
 const generation = z.int().nonnegative()
@@ -10,6 +10,10 @@ const sentenceAddress = { generation, sentenceId: z.string().regex(/^(?:all|s[1-
 const catalog = {
   [channels.get]: z.undefined(),
   [channels.settings]: settingsUpdateSchema,
+  [channels.signIn]: z.strictObject({ accountId: accountIdSchema.optional() }),
+  [channels.cancelSignIn]: z.undefined(),
+  [channels.signOut]: accountIdSchema,
+  [channels.models]: accountIdSchema,
   [channels.start]: translationText,
   [channels.display]: z.undefined(),
   [channels.abort]: generation,

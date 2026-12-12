@@ -15,6 +15,10 @@ function requestMethod<K extends RequestChannel>(channel: K) {
 const bridge: Bridge = {
   getApp: requestMethod(channels.get),
   saveSettings: requestMethod(channels.settings),
+  signInChatGPT: requestMethod(channels.signIn),
+  cancelChatGPTSignIn: requestMethod(channels.cancelSignIn),
+  signOutChatGPT: requestMethod(channels.signOut),
+  chatGPTModels: requestMethod(channels.models),
   startTranslation: requestMethod(channels.start),
   getTranslationDisplay: requestMethod(channels.display),
   abortTranslation: requestMethod(channels.abort),

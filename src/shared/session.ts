@@ -4,7 +4,7 @@ import { parseOutput, refusal } from './parser'
 import { segmentDocument, type Line, type SourceDocument } from './segment'
 
 export type Meta = { model: string; fallback: boolean }
-type Failure = { message: string; retryable: boolean; missingKeys: boolean }
+export type Failure = { message: string; action: 'retry' | 'settings' | 'usage' | 'none' }
 type Input = { source: string; direction: Direction; truncated: boolean }
 type Base = { generation: number }
 type InputStage = Input & { meta: Meta | null }
@@ -198,8 +198,7 @@ export function sessionReducer(
         ...state,
         kind: 'error',
         message: event.message,
-        retryable: event.retryable,
-        missingKeys: event.missingKeys,
+        action: event.action,
         lines: readDocument(state, true).lines,
       }
     case 'abort':
