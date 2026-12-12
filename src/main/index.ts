@@ -263,7 +263,13 @@ async function quickTranslate() {
   }
 }
 const providerFailureMessages = {
-  keys: 'APIキーを設定すると翻訳できます',
+  keys: '設定でChatGPTプランを選ぶか、APIキーを入力してください',
+  auth: '設定でChatGPTにもう一度サインインしてください',
+  consent: '設定でChatGPTプランの利用を許可してください',
+  storage: 'ChatGPTの認証情報を保存または読み込みできませんでした。キーチェーンを確認してください',
+  limit: 'ChatGPTプランまたはYakusuの利用上限に達しました',
+  restricted: 'このアカウントやワークスペースではChatGPTプランを利用できません',
+  model: 'このモデルは利用できません。設定でモデルを選び直してください',
   refused: 'この内容は翻訳できませんでした',
   truncated: '通信が途中で切れました。もう一度お試しください',
   network: '接続できませんでした。少し待ってお試しください',

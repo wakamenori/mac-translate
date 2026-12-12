@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { parseSSE, type SSEState } from '../shared/sse'
+import { readSSE } from '../shared/sse'
 import type { Meta } from '../shared/session'
 import type { Provider } from './settings'
 const config = {
@@ -33,7 +33,18 @@ const chunkSchema = z.object({
 })
 export class ProviderError extends Error {
   constructor(
-    public code: 'keys' | 'network' | 'truncated' | 'refused' | 'api',
+    public code:
+      | 'keys'
+      | 'network'
+      | 'truncated'
+      | 'refused'
+      | 'api'
+      | 'auth'
+      | 'consent'
+      | 'storage'
+      | 'limit'
+      | 'model'
+      | 'restricted',
     public status = 0,
   ) {
     super(code)
@@ -44,7 +55,13 @@ export type ProviderHooks = {
   text: (text: string) => void
   mark: (event: 'requestSent' | 'responseHeaders' | 'firstToken', model: string) => void
 }
-type Fetcher = (url: string, init: RequestInit) => Promise<Response>
+export type TranslationInput = {
+  input: string
+  system: string
+  signal: AbortSignal
+  hooks: ProviderHooks
+}
+export type Fetcher = (url: string, init: RequestInit) => Promise<Response>
 export class ProviderService {
   constructor(
     private key: (provider: Provider) => string | undefined,
@@ -56,12 +73,7 @@ export class ProviderService {
       if (this.key(provider)) this.preconnect(config[provider].origin)
     }
   }
-  async translate(args: {
-    input: string
-    system: string
-    signal: AbortSignal
-    hooks: ProviderHooks
-  }) {
+  async translate(args: TranslationInput) {
     const first = this.key(preferred) ? preferred : backup
     if (!this.key(first)) throw new ProviderError('keys')
     let emitted = false
@@ -77,41 +89,24 @@ export class ProviderService {
         () => args.hooks.mark('responseHeaders', model),
       )
       if (!response.body) throw new ProviderError('network')
-      let state: SSEState = { buffer: '', data: [] }
       let done = false
-      const decoder = new TextDecoder()
-      const reader = response.body.getReader()
-      try {
-        while (true) {
-          const chunk = await reader.read()
-          const parsed = parseSSE(
-            state,
-            chunk.done ? decoder.decode() : decoder.decode(chunk.value, { stream: true }),
-          )
-          state = parsed.state
-          for (const data of parsed.messages) {
-            if (data === '[DONE]') {
-              done = true
-              break
-            }
-            const value = chunkSchema.parse(JSON.parse(data))
-            if (value.error) throw new ProviderError('api')
-            for (const choice of value.choices ?? []) {
-              if (choice.delta.refusal || choice.finish_reason === 'content_filter')
-                throw new ProviderError('refused')
-              if (choice.finish_reason === 'length') throw new ProviderError('truncated')
-              if (choice.delta.content) {
-                if (!emitted) args.hooks.mark('firstToken', model)
-                emitted = true
-                args.hooks.text(choice.delta.content)
-              }
-            }
-          }
-          if (done || chunk.done) break
+      for await (const data of readSSE(response.body)) {
+        if (data === '[DONE]') {
+          done = true
+          break
         }
-      } finally {
-        await reader.cancel().catch(() => {})
-        reader.releaseLock()
+        const value = chunkSchema.parse(JSON.parse(data))
+        if (value.error) throw new ProviderError('api')
+        for (const choice of value.choices ?? []) {
+          if (choice.delta.refusal || choice.finish_reason === 'content_filter')
+            throw new ProviderError('refused')
+          if (choice.finish_reason === 'length') throw new ProviderError('truncated')
+          if (choice.delta.content) {
+            if (!emitted) args.hooks.mark('firstToken', model)
+            emitted = true
+            args.hooks.text(choice.delta.content)
+          }
+        }
       }
       if (!done || !emitted) throw new ProviderError('truncated')
     }
