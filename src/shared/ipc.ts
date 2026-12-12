@@ -25,6 +25,8 @@ export const channels = {
   signIn: 'chatgpt:sign-in',
   cancelSignIn: 'chatgpt:cancel',
   signOut: 'chatgpt:sign-out',
+  unlock: 'chatgpt:unlock',
+  forget: 'chatgpt:forget',
   models: 'chatgpt:models',
   start: 'translation:start',
   display: 'translation:display',
@@ -43,6 +45,8 @@ type Replies = {
   [channels.settings]: AppSnapshot
   [channels.signIn]: ChatGPTResult<ChatGPTAccount>
   [channels.signOut]: ChatGPTResult<Revocation>
+  [channels.unlock]: ChatGPTResult<void>
+  [channels.forget]: ChatGPTResult<boolean>
   [channels.models]: ChatGPTResult<ChatGPTModel[]>
   [channels.display]: TranslationDisplay
   [channels.sentence]: 'restore-draft' | void
@@ -72,6 +76,8 @@ export type Bridge = {
   signInChatGPT: BridgeMethod<typeof channels.signIn>
   cancelChatGPTSignIn: BridgeMethod<typeof channels.cancelSignIn>
   signOutChatGPT: BridgeMethod<typeof channels.signOut>
+  unlockChatGPT: BridgeMethod<typeof channels.unlock>
+  forgetChatGPT: BridgeMethod<typeof channels.forget>
   chatGPTModels: BridgeMethod<typeof channels.models>
   startTranslation: BridgeMethod<typeof channels.start>
   getTranslationDisplay: BridgeMethod<typeof channels.display>

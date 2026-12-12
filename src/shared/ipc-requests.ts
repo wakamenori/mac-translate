@@ -13,6 +13,8 @@ const catalog = {
   [channels.signIn]: z.strictObject({ accountId: accountIdSchema.optional() }),
   [channels.cancelSignIn]: z.undefined(),
   [channels.signOut]: accountIdSchema,
+  [channels.unlock]: z.undefined(),
+  [channels.forget]: accountIdSchema,
   [channels.models]: accountIdSchema,
   [channels.start]: translationText,
   [channels.display]: z.undefined(),

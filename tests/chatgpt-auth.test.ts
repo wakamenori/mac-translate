@@ -177,6 +177,17 @@ function idleBrowser() {
   return { opened: opened.promise, openExternal }
 }
 
+function pauseNextUnlock(shouldReEncrypt = false) {
+  const started = deferred<void>()
+  const gate = deferred<void>()
+  safeStorage.decryptStringAsync.mockImplementationOnce(async (sealed) => {
+    started.resolve()
+    await gate.promise
+    return { result: Buffer.from(sealed).reverse().toString(), shouldReEncrypt }
+  })
+  return { started: started.promise, resume: gate.resolve }
+}
+
 function redirectURI(url: string) {
   return new URL(url).searchParams.get('redirect_uri') ?? ''
 }
@@ -800,7 +811,11 @@ it.each<[string, string, Reply]>([
   ['rate limiting', 'network', () => Response.json({}, { status: 429 })],
   ['a malformed success', 'network', () => Response.json({})],
   ['a lost connection', 'network', () => Promise.reject(new Error('offline'))],
-  ['invalid_client', 'auth', () => Response.json({ error: 'invalid_client' }, { status: 401 })],
+  [
+    'invalid_client',
+    'registration',
+    () => Response.json({ error: 'invalid_client' }, { status: 401 }),
+  ],
 ])('keeps credentials when a refresh fails with %s', async (_, code, reply) => {
   const auth = await start()
   const account = await auth.signIn()
@@ -950,8 +965,108 @@ it('loads again once the keychain is available', async () => {
   safeStorage.isAsyncEncryptionAvailable.mockResolvedValueOnce(false)
   const auth = new ChatGPTAuth(profile, openAI.request, openAI.open, changed)
   await expect(auth.load()).rejects.toMatchObject({ code: 'storage' })
-  await auth.load()
+  changed.mockClear()
+  await auth.retryUnlock()
   expect(auth.accounts()).toEqual([account])
+  expect(changed).toHaveBeenCalledWith([account])
+})
+
+it('retries only locked records and keeps another account signed out during recovery', async () => {
+  const before = await start()
+  const first = await before.signIn()
+  openAI.clientId = 'oaiapp_2'
+  const second = await before.signIn()
+  safeStorage.decryptStringAsync.mockRejectedValueOnce(new Error('locked'))
+  const auth = await start()
+  safeStorage.decryptStringAsync.mockClear()
+  const gate = pauseNextUnlock()
+  const recovery = auth.retryUnlock()
+  await gate.started
+  await auth.signOut(second.id)
+  gate.resume()
+  await recovery
+  expect(safeStorage.decryptStringAsync).toHaveBeenCalledTimes(1)
+  expect(auth.accounts()).toEqual([first, { ...second, status: 'signedOut' }])
+  expect(await auth.accessToken(first.id, live())).toBe('access-1')
+  expect((await start()).accounts()).toEqual(auth.accounts())
+})
+
+it('does not let a failed concurrent unlock hide a successful one', async () => {
+  const account = await (await start()).signIn()
+  safeStorage.decryptStringAsync.mockRejectedValueOnce(new Error('locked'))
+  const auth = await start()
+  const gate = pauseNextUnlock()
+  safeStorage.decryptStringAsync.mockRejectedValueOnce(new Error('locked'))
+  const first = auth.retryUnlock()
+  await gate.started
+  await auth.retryUnlock()
+  gate.resume()
+  await first
+  expect(auth.accounts()).toEqual([account])
+  expect(await auth.accessToken(account.id, live())).toBe('access-1')
+})
+
+it('never restores a removed registration when a pending unlock rotates its encryption', async () => {
+  const account = await (await start()).signIn()
+  safeStorage.decryptStringAsync.mockRejectedValueOnce(new Error('locked'))
+  const auth = await start()
+  const gate = pauseNextUnlock(true)
+  const unlocking = auth.retryUnlock()
+  await gate.started
+  await auth.forget(account.id)
+  gate.resume()
+  await unlocking
+  expect(auth.accounts()).toEqual([])
+  expect((await start()).accounts()).toEqual([])
+})
+
+it('requires sign-out before forgetting a registration and keeps the installation ID', async () => {
+  const auth = await start()
+  const first = await auth.signIn()
+  await expect(auth.forget(first.id)).rejects.toMatchObject({ code: 'auth' })
+  expect(await auth.accessToken(first.id, live())).toBe('access-1')
+  await auth.signOut(first.id)
+  await auth.forget(first.id)
+  expect(changed).toHaveBeenLastCalledWith([])
+  const reopened = await start()
+  expect(reopened.accounts()).toEqual([])
+  await reopened.signIn()
+  expect(openAI.opened[1]?.get('ext_agent_host_id')).toBe(
+    openAI.opened[0]?.get('ext_agent_host_id'),
+  )
+  expect(openAI.opened[1]?.get('client_id')).toBe('dynamic_agent_client')
+})
+
+it('can remove a locked account while preserving the others and retries a failed write', async () => {
+  const before = await start()
+  const first = await before.signIn()
+  openAI.clientId = 'oaiapp_2'
+  const second = await before.signIn()
+  safeStorage.decryptStringAsync.mockRejectedValueOnce(new Error('lost'))
+  const auth = await start()
+  vi.mocked(renameSync).mockImplementationOnce(() => {
+    throw new Error('disk')
+  })
+  await expect(auth.forget(first.id)).rejects.toMatchObject({ code: 'storage' })
+  expect(auth.accounts()[0]?.status).toBe('locked')
+  await auth.forget(first.id)
+  const reopened = await start()
+  expect(reopened.accounts()).toEqual([second])
+  expect(await reopened.accessToken(second.id, live())).toBe('access-2')
+  expect(openAI.forms(revokeURL)).toHaveLength(0)
+})
+
+it('cannot bring a removed account back with a pending reauthorization', async () => {
+  const auth = await start()
+  const account = await auth.signIn()
+  await auth.signOut(account.id)
+  const { opened, openExternal } = idleBrowser()
+  const reopened = await start(openExternal)
+  const result = expect(reopened.signIn(account.id)).rejects.toMatchObject({ code: 'cancelled' })
+  await opened
+  await reopened.forget(account.id)
+  await result
+  expect((await start()).accounts()).toEqual([])
 })
 
 it('keeps an undecryptable record on disk while other accounts work', async () => {

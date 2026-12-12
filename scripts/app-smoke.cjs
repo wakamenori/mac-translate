@@ -184,6 +184,7 @@ async function checkRequestBoundary(win, evaluate) {
     'cancelChatGPTSignIn',
     'chatGPTModels',
     'copyTranslation',
+    'forgetChatGPT',
     'getApp',
     'getTranslationDisplay',
     'openLink',
@@ -197,6 +198,7 @@ async function checkRequestBoundary(win, evaluate) {
     'subscribe',
     'translateSentence',
     'undoSentence',
+    'unlockChatGPT',
   ])
   const before = await evaluate('window.yakusu.getApp()')
   const persisted = readFileSync(snapshotPath, 'utf8')
@@ -228,6 +230,8 @@ async function checkRequestBoundary(win, evaluate) {
     ['chatgpt:sign-in', { redirect_uri: 'https://example.org' }],
     ['chatgpt:sign-in', { accountId: null }],
     ['chatgpt:sign-out', '../other'],
+    ['chatgpt:forget', '../other'],
+    ['chatgpt:unlock', 'other'],
     ['chatgpt:models', { token: 'fake' }],
     ['chatgpt:cancel', 1],
     ['translation:display', 1],
@@ -447,6 +451,17 @@ app.once('browser-window-created', (_event, win) => {
       assert.equal(await evaluate('document.title'), 'Yakusu')
       assert.equal(win.isFullScreenable(), false)
       assert.deepEqual(win.getMinimumSize(), [900, 580])
+      if (recovery) {
+        await recovery({ get, evaluate, waitUntil })
+        assert.deepEqual(calls, [])
+        assert.deepEqual(unexpectedRequests, [])
+        console.log(
+          'GUI smoke passed: Keychain recovery, sign-out and confirmed registration removal',
+        )
+        clearTimeout(timeout)
+        app.quit()
+        return
+      }
       if (keyless) {
         await waitUntil(() => evaluate('!!document.querySelector("[data-oai-siwc-button]")'))
         assert.deepEqual((await get()).keys, { groq: false, openai: false })
@@ -726,6 +741,9 @@ app.once('browser-window-created', (_event, win) => {
     }
   })
 })
+const recovery = process.argv.includes('--recover-chatgpt')
+  ? require('./chatgpt-recovery-smoke.cjs')(profile)
+  : undefined
 process.on('exit', () => rmSync(profile, { recursive: true, force: true }))
 app
   .whenReady()

@@ -62,9 +62,10 @@ type Props = {
 }
 
 export function ChatGPTSettings({ accounts, saved, selection, onSelect }: Props) {
-  const [id, setId] = useState(() => selection?.accountId ?? accounts?.[0]?.id ?? '')
+  const [selectedId, setId] = useState(selection?.accountId)
+  const id = selectedId ?? accounts?.[0]?.id ?? ''
   const account = accounts?.find((item) => item.id === id)
-  const [busy, setBusy] = useState<'signIn' | 'signOut' | null>(null)
+  const [busy, setBusy] = useState<'signIn' | 'signOut' | 'unlock' | 'forget' | null>(null)
   const signingIn = useRef(false)
   const [message, setMessage] = useState('')
   const [welcome, setWelcome] = useState(false)
@@ -139,19 +140,61 @@ export function ChatGPTSettings({ accounts, saved, selection, onSelect }: Props)
       setBusy(null)
     }
   }
-  if (!accounts)
-    return (
+  const retryUnlock = async () => {
+    setBusy('unlock')
+    setMessage('')
+    try {
+      const result = await window.yakusu.unlockChatGPT()
+      if (!result.ok) setMessage(result.message)
+    } catch {
+      setMessage('認証情報を読み込めませんでした')
+    } finally {
+      setBusy(null)
+    }
+  }
+  const forget = async () => {
+    setBusy('forget')
+    setMessage('')
+    try {
+      const result = await window.yakusu.forgetChatGPT(id)
+      if (!result.ok) setMessage(result.message)
+      else if (result.value) {
+        const active = saved.kind === 'chatgpt' && saved.accountId !== id ? saved : null
+        setId(active?.accountId ?? '')
+        onSelect(active)
+        setMessage('このMacから登録を削除しました。')
+      }
+    } catch {
+      setMessage('登録を削除できませんでした')
+    } finally {
+      setBusy(null)
+    }
+  }
+  const forgetButton = (
+    <button className="plan-link" disabled={!!busy} onClick={() => void forget()}>
+      このMacから登録を削除
+    </button>
+  )
+  const recovery = (
+    <>
       <p role="alert" className="small warning">
-        認証情報を読み込めません。キーチェーンを確認してYakusuを開き直してください。
+        認証情報を読み込めません。キーチェーンのロックを解除してから再試行してください。
       </p>
-    )
+      <div className="plan-actions">
+        <button className="plan-link" disabled={!!busy} onClick={() => void retryUnlock()}>
+          {busy === 'unlock' ? '読み込み中…' : '認証情報を再読み込み'}
+        </button>
+        {account?.status === 'locked' && forgetButton}
+      </div>
+    </>
+  )
 
   return (
     <div className="plan-settings">
       <p className="method-copy">
         ChatGPTの利用枠を使います。許可した場合はクレジットも使います。上限に達してもAPIキーには切り替わりません。
       </p>
-      {accounts.length > 0 && (
+      {accounts && accounts.length > 0 && (
         <label className="setting-row">
           アカウント
           <select
@@ -176,10 +219,8 @@ export function ChatGPTSettings({ accounts, saved, selection, onSelect }: Props)
           </select>
         </label>
       )}
-      {account?.status === 'locked' ? (
-        <p role="alert" className="small warning">
-          このアカウントを読み込めません。キーチェーンを確認してYakusuを開き直してください。
-        </p>
+      {!accounts || account?.status === 'locked' ? (
+        recovery
       ) : busy === 'signIn' ? (
         <div className="setting-row">
           <span role="status">ブラウザで続けてください</span>
@@ -256,6 +297,7 @@ export function ChatGPTSettings({ accounts, saved, selection, onSelect }: Props)
               <button
                 className="chatgpt-sign-in"
                 data-oai-siwc-button=""
+                disabled={!!busy}
                 onClick={() => {
                   void signIn().catch(() =>
                     setMessage('サインインできませんでした。もう一度お試しください'),
@@ -266,6 +308,7 @@ export function ChatGPTSettings({ accounts, saved, selection, onSelect }: Props)
               </button>
             </>
           )}
+          {account?.status === 'signedOut' && <div className="plan-actions">{forgetButton}</div>}
           {account && account.status !== 'signedOut' && (
             <div className="plan-actions">
               <UsageLink className="plan-link">使用量を確認</UsageLink>

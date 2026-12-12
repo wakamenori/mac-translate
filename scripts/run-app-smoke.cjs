@@ -2,7 +2,7 @@ const { spawnSync } = require('node:child_process')
 const { join } = require('node:path')
 const electron = require('electron')
 
-for (const args of [[], ['--no-api-keys']]) {
+for (const args of [[], ['--no-api-keys'], ['--recover-chatgpt']]) {
   const result = spawnSync(electron, [join(__dirname, 'app-smoke.cjs'), ...args], {
     encoding: 'utf8',
     timeout: 60000,

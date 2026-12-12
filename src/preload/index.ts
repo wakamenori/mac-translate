@@ -18,6 +18,8 @@ const bridge: Bridge = {
   signInChatGPT: requestMethod(channels.signIn),
   cancelChatGPTSignIn: requestMethod(channels.cancelSignIn),
   signOutChatGPT: requestMethod(channels.signOut),
+  unlockChatGPT: requestMethod(channels.unlock),
+  forgetChatGPT: requestMethod(channels.forget),
   chatGPTModels: requestMethod(channels.models),
   startTranslation: requestMethod(channels.start),
   getTranslationDisplay: requestMethod(channels.display),

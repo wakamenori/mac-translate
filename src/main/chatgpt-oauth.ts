@@ -26,7 +26,9 @@ const unusableRefreshToken = new Set([
 ])
 
 export class ChatGPTAuthError extends Error {
-  constructor(readonly code: 'cancelled' | 'auth' | 'consent' | 'storage' | 'network') {
+  constructor(
+    readonly code: 'cancelled' | 'auth' | 'registration' | 'consent' | 'storage' | 'network',
+  ) {
     super(code)
     this.name = 'ChatGPTAuthError'
   }
@@ -162,7 +164,7 @@ export class ChatGPTOAuth {
     if ('refused' in tokens) {
       if (tokens.refused && unusableRefreshToken.has(tokens.refused))
         return { idToken, session: 'expired' as const }
-      throw new ChatGPTAuthError(tokens.refused === 'invalid_client' ? 'auth' : 'network')
+      throw new ChatGPTAuthError(tokens.refused === 'invalid_client' ? 'registration' : 'network')
     }
     return this.verifyRenewal(account, idToken, {
       ...toSession(tokens, requestedAt, session),

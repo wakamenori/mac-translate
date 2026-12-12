@@ -126,6 +126,47 @@ export class ChatGPTAuth {
     return this.loading
   }
 
+  async retryUnlock() {
+    await this.load()
+    const locked = this.#entries.filter((entry) => entry.registration === 'locked')
+    if (locked.length) {
+      await this.requireEncryption()
+      const updates = new Map<Entry, Entry>()
+      await Promise.all(
+        locked.map(async (entry) => {
+          const restored = await unseal(entry)
+          if (restored.registration !== 'locked') updates.set(entry, restored)
+        }),
+      )
+      const current = this.#entries
+      this.#entries = current.map((entry) => updates.get(entry) ?? entry)
+      this.persistRotatedKeys(current)
+    }
+    this.announce(true)
+  }
+
+  async forget(id: string): Promise<void> {
+    if (this.attempt?.id === id) this.cancel()
+    await this.load()
+    await this.exclusive(id, async () => {
+      const entry = this.#entries.find((item) => item.id === id)
+      if (!entry) return
+      const { registration } = entry
+      if (
+        entry.unsavedSignOut ||
+        (registration !== 'locked' &&
+          registration.credentials !== 'signedOut' &&
+          registration.credentials.session !== 'expired')
+      )
+        throw new ChatGPTAuthError('auth')
+      if (!this.hostId) throw new ChatGPTAuthError('storage')
+      const entries = this.#entries.filter((item) => item !== entry)
+      this.write(this.hostId, entries)
+      this.#entries = entries
+      this.announce()
+    })
+  }
+
   accounts(): ChatGPTAccount[] {
     return this.#entries.map(({ id, registration, unsavedSignOut }, index) => {
       if (registration === 'locked')
@@ -384,15 +425,21 @@ export class ChatGPTAuth {
       throw new ChatGPTAuthError('storage')
     }
     if (saved.accounts.length) await this.requireEncryption()
-    const entries = await Promise.all(saved.accounts.map(unseal))
-    if (entries.some(({ sealed }, index) => sealed !== saved.accounts[index]?.sealed)) {
+    this.#entries = await Promise.all(saved.accounts.map(unseal))
+    this.hostId = saved.hostId
+    this.persistRotatedKeys(saved.accounts)
+    this.#announced = JSON.stringify(this.accounts())
+  }
+
+  private persistRotatedKeys(previous: { sealed: string }[]) {
+    if (
+      this.hostId &&
+      this.#entries.some(({ sealed }, index) => sealed !== previous[index]?.sealed)
+    ) {
       try {
-        this.write(saved.hostId, entries)
+        this.write(this.hostId, this.#entries)
       } catch {}
     }
-    this.hostId = saved.hostId
-    this.#entries = entries
-    this.#announced = JSON.stringify(this.accounts())
   }
 
   private async requireEncryption() {
@@ -441,10 +488,10 @@ export class ChatGPTAuth {
     }
   }
 
-  private announce() {
+  private announce(force = false) {
     const accounts = this.accounts()
     const current = JSON.stringify(accounts)
-    if (current === this.#announced) return
+    if (!force && current === this.#announced) return
     this.#announced = current
     this.onChange(accounts)
   }

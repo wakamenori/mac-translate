@@ -268,11 +268,17 @@ async function quickTranslate() {
   }
 }
 
+type FailureCode = ProviderError['code'] | Exclude<ChatGPTAuthError['code'], 'cancelled'>
 const failures = {
   keys: { message: '設定でChatGPTプランを選ぶか、APIキーを入力してください', action: 'settings' },
   auth: {
     message:
       '設定でChatGPTにサインインし直してください。連携済みの場合は一度サインアウトしてください',
+    action: 'settings',
+  },
+  registration: {
+    message:
+      'OpenAIがこの登録を受け付けませんでした。登録をやり直すには、サインアウト後に「このMacから登録を削除」を選んでください。',
     action: 'settings',
   },
   consent: { message: '設定でChatGPTプランの利用を許可してください', action: 'settings' },
@@ -293,9 +299,9 @@ const failures = {
   truncated: { message: '通信が途中で切れました。もう一度お試しください', action: 'retry' },
   network: { message: '接続できませんでした。少し待ってお試しください', action: 'retry' },
   api: { message: '接続できませんでした。少し待ってお試しください', action: 'retry' },
-} satisfies Record<ProviderError['code'], Failure>
+} satisfies Record<FailureCode, Failure>
 
-function failureCode(error: unknown): ProviderError['code'] {
+function failureCode(error: unknown): FailureCode {
   if (traceEnabled && error instanceof ChatGPTResponseError)
     log('chatgpt-response ' + JSON.stringify(error.diagnostic))
   if (error instanceof ProviderError) return error.code
@@ -384,13 +390,23 @@ async function translate(source: string, capture?: TranslationRequest & { curren
     log('translation-' + code)
   }
 }
+async function loadChatGPTAuth() {
+  const service = auth()
+  await service.load()
+  return service
+}
+
 async function snapshot(): Promise<AppSnapshot> {
-  await Promise.all([refreshPermissions(), store.unlock()])
+  const [service] = await Promise.all([
+    loadChatGPTAuth().catch(() => null),
+    refreshPermissions(),
+    store.unlock(),
+  ])
   const settings = store.get()
   return {
     settings,
     keys: store.keyAvailability(),
-    chatgptAccounts: chatgptAuth?.accounts() ?? null,
+    chatgptAccounts: service?.accounts() ?? null,
     loginItemPending: appliedLoginItem !== settings.launchAtLogin,
     shortcuts,
     permissions,
@@ -488,6 +504,28 @@ function setupIPC() {
     }),
   )
   handleRequest(channels.cancelSignIn, () => chatgptAuth?.cancel())
+  handleRequest(channels.unlock, () => chatgptResult(() => auth().retryUnlock()))
+  handleRequest(channels.forget, (id) =>
+    chatgptResult(async () => {
+      const account = auth()
+        .accounts()
+        .find((entry) => entry.id === id)
+      if (!account || (account.status !== 'locked' && account.status !== 'signedOut'))
+        throw new ChatGPTAuthError('auth')
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'warning',
+        message: `「${account.label}」の登録をこのMacから削除しますか？`,
+        detail:
+          'この操作は取り消せません。ChatGPT側の連携は解除されません。必要に応じてChatGPTの設定から解除してください。',
+        buttons: ['キャンセル', '登録を削除'],
+        defaultId: 0,
+        cancelId: 0,
+      })
+      if (response !== 1) return false
+      await auth().forget(id)
+      return true
+    }),
+  )
   handleRequest(channels.signOut, (id) =>
     chatgptResult(() => {
       const method = store.get().translation
@@ -670,18 +708,12 @@ async function main() {
       ...init,
       credentials: 'omit',
     })
-  const accounts = new ChatGPTAuth(
+  chatgptAuth = new ChatGPTAuth(
     userData,
     request,
     (url) => shell.openExternal(url),
     (accounts) => emit({ kind: 'chatgptAccounts', accounts }),
   )
-  try {
-    await accounts.load()
-    chatgptAuth = accounts
-  } catch {
-    log('chatgpt-storage-unavailable')
-  }
   chatgpt = new ChatGPTProvider((id, signal) => auth().accessToken(id, signal), request)
   provider = new ProviderService(
     (p) => store.key(p),
