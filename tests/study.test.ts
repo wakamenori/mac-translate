@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { createMcpDispatcher, resolveDataDir, startStdioServer } from '../src/main/mcp'
 import { StudyStore } from '../src/main/study-store'
+import { channels } from '../src/shared/ipc'
+import { requestSchemas } from '../src/shared/ipc-requests'
 import {
   buildSocraticCoachPrompt,
   findRevisitMatches,
@@ -226,6 +228,51 @@ describe('findRevisitMatches', () => {
       ['AT THE EXPENSE OF', 'at the expense of ~'],
       ['Caveat', '...caveat...'],
     ])
+  })
+})
+
+it('can inspect a full-length sentence or a word surrounded by long sentences', () => {
+  const store = new StudyStore(studyDir)
+  const sentence = '𐐀'.repeat(9_999) + '.'
+  const request = requestSchemas[channels.explain].parse({
+    generation: 1,
+    sentenceId: 's1',
+    selection: sentence,
+  })
+  expect(
+    requestSchemas[channels.explain].safeParse({ ...request, selection: sentence + 'x' }).success,
+  ).toBe(false)
+  const translation = '長い文の日本語訳'.repeat(650)
+  const explanation = {
+    meaning: '制約',
+    canonical: 'caveat',
+    category: 'vocabulary',
+    explanation: '注意すべき条件を指す。',
+  } as const
+  const full = store.addCapture({
+    ...explanation,
+    selection: request.selection,
+    sentence,
+    sentenceTranslation: translation,
+    contextBefore: '',
+    contextAfter: '',
+  })
+  expect(full.selection).toBe(sentence)
+  expect(full.sentenceTranslation).toBe(translation)
+
+  const context = 'Another caveat '.repeat(300) + 'applies.'
+  const word = store.addCapture({
+    ...explanation,
+    selection: 'caveat',
+    sentence: 'A caveat applies.',
+    sentenceTranslation: '',
+    contextBefore: context,
+    contextAfter: context,
+  })
+  expect(store.listItems()).toContainEqual({
+    ...word,
+    contextBefore: context,
+    contextAfter: context,
   })
 })
 

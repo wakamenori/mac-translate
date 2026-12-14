@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { channels, type RequestChannel } from './ipc'
 import { accountIdSchema, settingsUpdateSchema } from './settings-schema'
-import { studyItemIdSchema } from './study'
+import { studyItemIdSchema, studySelectionSchema } from './study'
 
 const translationText = z.string().max(1000000)
 const generation = z.int().nonnegative()
@@ -29,7 +29,7 @@ const catalog = {
   [channels.explain]: z.strictObject({
     generation,
     sentenceId,
-    selection: z.string().trim().min(1).max(2000),
+    selection: studySelectionSchema,
   }),
   [channels.removeStudy]: z.strictObject({
     itemId: studyItemIdSchema,

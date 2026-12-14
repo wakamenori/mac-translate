@@ -24,7 +24,7 @@ import { ChatGPTAuth, ChatGPTAuthError } from './chatgpt-auth'
 import { ChatGPTProvider, ChatGPTResponseError } from './chatgpt-provider'
 import { StudyStore } from './study-store'
 import { buildExplainPrompt, buildPrompt, directionFromText } from '../shared/prompts'
-import { taggedInput } from '../shared/segment'
+import { limitDocument, taggedInput } from '../shared/segment'
 import type { Failure, SessionMode, SessionStart } from '../shared/session'
 import { buildSocraticCoachPrompt, parseExplanation } from '../shared/study'
 import { TranslationState, type TranslationRequest } from './translation-state'
@@ -355,8 +355,7 @@ async function translate(
   capture?: TranslationRequest & { current: Trace },
 ) {
   const started = performance.now()
-  const chars = Array.from(source)
-  const input = chars.slice(0, 10000).join('')
+  const input = limitDocument(source)
   const start = (
     input.trim()
       ? {
@@ -483,7 +482,7 @@ async function explainSelection(request: IPCRequest<typeof channels.explain>) {
     const saved = studyStore.addCapture({
       selection: job.selection,
       sentence: job.sentence,
-      sentenceTranslation: latestTranslation,
+      sentenceTranslation: limitDocument(latestTranslation),
       contextBefore: job.before.join(' '),
       contextAfter: job.after.join(' '),
       meaning: parsed.meaning,

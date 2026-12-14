@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { refusal } from './parser'
+import { documentCharacterLimit, limitDocument } from './segment'
 
 export const studyCategorySchema = z.enum(['vocabulary', 'idiom', 'syntax'])
 export type StudyCategory = z.infer<typeof studyCategorySchema>
@@ -11,15 +12,20 @@ export const reviewOutcomeSchema = z.enum(['solved', 'hinted', 'missed'])
 export type ReviewOutcome = z.infer<typeof reviewOutcomeSchema>
 
 export const studyItemIdSchema = z.uuid()
+const documentText = z.string().max(2 * documentCharacterLimit)
+export const studySelectionSchema = documentText
+  .trim()
+  .min(1)
+  .refine((s) => limitDocument(s) === s)
 
 export const studyCaptureSchema = z.strictObject({
   id: studyItemIdSchema,
   createdAt: z.string().min(1),
-  selection: z.string().min(1).max(2000),
-  sentence: z.string().min(1).max(4000),
-  sentenceTranslation: z.string().max(4000),
-  contextBefore: z.string().max(4000),
-  contextAfter: z.string().max(4000),
+  selection: studySelectionSchema,
+  sentence: documentText.min(1),
+  sentenceTranslation: documentText,
+  contextBefore: documentText,
+  contextAfter: documentText,
   meaning: z.string().min(1).max(2000),
   canonical: z.string().min(1).max(400),
   category: studyCategorySchema,
