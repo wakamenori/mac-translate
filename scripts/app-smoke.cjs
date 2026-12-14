@@ -140,8 +140,24 @@ const fakeFetch = async (url, init) => {
     body.messages[0].content.includes('[canonical]')
   ) {
     calls.push({ url, stream: body.stream })
-    const explainOutput =
-      '[meaning] 文脈上の意味\n[canonical] subtle caveat\n[category] idiom\n[explanation] 文脈に応じた解説です。'
+    const explainOutput = body.messages[0].content.includes('[item]')
+      ? [
+          '[meaning] これには見落としやすい注意点がある。',
+          '[canonical] subtle caveat',
+          '[category] idiom',
+          '[item] subtle caveat | 名詞句 | 見落としやすい注意点 | 表面上は目立たない留保条件を指します。',
+          '[syntax] none',
+        ].join('\n')
+      : [
+          '[meaning] 文脈上の意味',
+          '[canonical] subtle caveat',
+          '[category] idiom',
+          '[pos] 名詞句・表現',
+          '[nuance] 一見すると気づきにくい注意点を表す表現です。',
+          '[pattern] have / carry a subtle caveat',
+          '[example_en] The benchmark comes with a subtle caveat.',
+          '[example_ja] そのベンチマークには見落としやすい注意点がある。',
+        ].join('\n')
     return new Response(data(explainOutput) + 'data: [DONE]\n\n')
   }
   const tagged = body.messages[1].content
@@ -202,9 +218,9 @@ async function checkRequestBoundary(win, evaluate) {
     'openPermissions',
     'removeStudyItem',
     'replySelection',
-    'revealSentence',
     'runStudyAction',
     'saveSettings',
+    'selectInspection',
     'setShortcutRecording',
     'setTranslationMode',
     'signInChatGPT',
@@ -256,7 +272,8 @@ async function checkRequestBoundary(win, evaluate) {
     ['translation:start-read'],
     ['translation:start-read', { text: 'invalid' }],
     ['translation:mode', { generation: 1, mode: 'unknown' }],
-    ['translation:reveal', { generation: 1, sentenceId: 's0' }],
+    ['study:inspect', ''],
+    ['study:inspect', 42],
     ['translation:abort', -1],
     ['translation:abort', 0.5],
     ['translation:copy', 1],
@@ -556,22 +573,42 @@ app.once('browser-window-created', (_event, win) => {
         async () =>
           (await get()).translation.kind === 'done' && (await get()).translation.mode === 'read',
       )
+      assert.equal(await evaluate('!!document.querySelector(".reading-layout")'), true)
       assert.equal(
         await evaluate(
-          'document.querySelector(".pair-cell.target")?.textContent.includes("確認しました")',
+          'document.querySelector(".reading-layout")?.textContent.includes("確認しました")',
         ),
         false,
       )
+      assert.equal(await evaluate('!!document.querySelector(".inspector-placeholder")'), true)
       const readGeneration = (await get()).translation.generation
       await evaluate(
         `window.yakusu.explainSelection(${JSON.stringify({ generation: readGeneration, sentenceId: 's1', selection: 'subtle caveat' })})`,
       )
       await waitUntil(() =>
         evaluate(
-          'document.querySelector(".study-card")?.textContent.includes("文脈上の意味") && document.querySelector(".study-card")?.textContent.includes("subtle caveat")',
+          'document.querySelector(".inspector-panel")?.textContent.includes("文脈上の意味") && document.querySelector(".inspector-panel")?.textContent.includes("subtle caveat") && document.querySelector(".inspector-panel")?.textContent.includes("一見すると気づきにくい注意点") && document.querySelector(".inspector-panel")?.textContent.includes("have / carry a subtle caveat")',
         ),
       )
+      assert.equal(
+        await evaluate('document.querySelector(".active-phrase-mark")?.textContent'),
+        'subtle caveat',
+      )
       assert.equal((await get()).study.learningCount, 1)
+      await evaluate('window.yakusu.selectInspection(null)')
+      await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
+      await evaluate(
+        'document.querySelector(".reading-main .sentence").dispatchEvent(new MouseEvent("mouseup",{button:0,bubbles:true})); true',
+      )
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelector(".inspector-panel")?.textContent.includes("文の訳と重要表現") && document.querySelector(".inspector-panel")?.textContent.includes("確認しました") && document.querySelector(".inspector-vocab-item")?.textContent.includes("見落としやすい注意点")',
+        ),
+      )
+      await evaluate(
+        'document.querySelector(".reading-main .sentence").dispatchEvent(new MouseEvent("mouseup",{button:0,bubbles:true})); true',
+      )
+      await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
 
       await evaluate('window.yakusu.startReading("Another subtle caveat appears here.")')
       await waitUntil(

@@ -76,7 +76,7 @@ it('keeps the completed translation, which can no longer be aborted', () => {
   expect(state.display()).toBe(done)
 })
 
-it('manages reading mode, sentence reveal, explanation lifecycle, and explanation abort while done', () => {
+it('manages reading mode, single-slot active inspection, deduplication, removal, and abort while done', () => {
   const state = new TranslationState(() => {})
   const capture = state.begin({ kind: 'capture', mode: 'read' })
   state.update(capture, {
@@ -94,18 +94,14 @@ it('manages reading mode, sentence reveal, explanation lifecycle, and explanatio
   expect(state.display()).toMatchObject({
     kind: 'done',
     mode: 'read',
-    revealedIds: [],
+    activeInspectionId: null,
     explanations: [],
   })
-
-  state.toggleReveal(capture.id, 's2')
-  expect(state.display()).toMatchObject({ revealedIds: ['s2'] })
-  state.toggleReveal(capture.id, 's2')
-  expect(state.display()).toMatchObject({ revealedIds: [] })
 
   const job = state.beginExplain(capture.id, 's2', ' subtle caveat ')
   expect(job).toMatchObject({
     id: capture.id,
+    scope: 'phrase',
     selection: 'subtle caveat',
     sentence: 'Second sentence with a subtle caveat.',
     sentenceTranslation: '微妙な注意点を含む二つ目の文。',
@@ -113,6 +109,7 @@ it('manages reading mode, sentence reveal, explanation lifecycle, and explanatio
     after: [],
   })
   if (!job) throw new Error('Expected explain job')
+  expect(state.display()).toMatchObject({ activeInspectionId: job.cardId })
   expect(canAbort(state.display())).toBe(true)
 
   const studyItemId = '00000000-0000-4000-8000-000000000010'
@@ -124,12 +121,22 @@ it('manages reading mode, sentence reveal, explanation lifecycle, and explanatio
     canonical: 'subtle caveat',
     category: 'idiom',
     explanation: '見落としやすい条件を指します。',
+    detail: {
+      scope: 'phrase',
+      pos: '名詞句',
+      nuance: '見落としやすい条件を指します。',
+      pattern: 'have a subtle caveat',
+      exampleEn: 'It has a subtle caveat.',
+      exampleJa: 'それには微妙な注意点がある。',
+    },
   })
   expect(canAbort(state.display())).toBe(false)
   expect(state.display()).toMatchObject({
+    activeInspectionId: job.cardId,
     explanations: [
       {
         id: job.cardId,
+        scope: 'phrase',
         status: 'ready',
         studyItemId,
         canonical: 'subtle caveat',
@@ -137,14 +144,28 @@ it('manages reading mode, sentence reveal, explanation lifecycle, and explanatio
     ],
   })
 
+  state.selectInspection(capture.id, null)
+  expect(state.display()).toMatchObject({ activeInspectionId: null })
+  expect(state.beginExplain(capture.id, 's2', 'SUBTLE CAVEAT')).toBeUndefined()
+  expect(state.display()).toMatchObject({
+    activeInspectionId: job.cardId,
+    explanations: [{ id: job.cardId }],
+  })
+
   state.removeExplanation({ studyItemId })
-  expect(state.display()).toMatchObject({ explanations: [] })
+  expect(state.display()).toMatchObject({ activeInspectionId: null, explanations: [] })
 
   const pendingExplain = state.beginExplain(capture.id, 's1', 'First sentence.')
   if (!pendingExplain) throw new Error('Expected second explain job')
+  expect(pendingExplain.scope).toBe('sentence')
+  expect(state.display()).toMatchObject({ activeInspectionId: pendingExplain.cardId })
   expect(state.abort(capture.id)).toBe(true)
   expect(pendingExplain.signal.aborted).toBe(true)
-  expect(state.display()).toMatchObject({ kind: 'done', explanations: [] })
+  expect(state.display()).toMatchObject({
+    kind: 'done',
+    activeInspectionId: null,
+    explanations: [],
+  })
 
   state.setMode(capture.id, 'translate')
   expect(state.display()).toMatchObject({ mode: 'translate' })

@@ -273,9 +273,12 @@ it('validates copy side and reading mode IPC requests', () => {
     generation: 1,
     mode: 'read',
   })
+  expect(requestSchemas[channels.inspect].parse('e1')).toBe('e1')
+  expect(requestSchemas[channels.inspect].parse(null)).toBeNull()
+  expect(requestSchemas[channels.inspect].safeParse('').success).toBe(false)
 })
 
-it('builds distinct explanation prompts for phrase selections and full-sentence syntax breakdowns', () => {
+it('builds distinct rich explanation prompts for phrase selections and full sentences', () => {
   const phrase = buildExplainPrompt({
     direction: { source: 'en', target: 'ja' },
     selection: 'at the expense of',
@@ -285,6 +288,9 @@ it('builds distinct explanation prompts for phrase selections and full-sentence 
     after: [],
   })
   expect(phrase.system).toContain('[meaning]')
+  expect(phrase.system).toContain('[nuance]')
+  expect(phrase.system).toContain('[pattern]')
+  expect(phrase.system).toContain('[example_en]')
   expect(phrase.system).toContain('vocabulary | idiom | syntax')
   expect(phrase.input).toContain('Selected part:\nat the expense of')
   expect(phrase.input).toContain('Context before:\nWe shipped early.')
@@ -297,6 +303,8 @@ it('builds distinct explanation prompts for phrase selections and full-sentence 
     before: [],
     after: [],
   })
-  expect(full.system).toContain('[category] syntax')
+  expect(full.system).toContain('[item]')
+  expect(full.system).toContain('[syntax]')
+  expect(full.system).toContain('idiom | vocabulary | syntax')
   expect(full.input).not.toContain('Selected part:')
 })

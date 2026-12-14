@@ -6,19 +6,21 @@ import {
   initialSession,
   readDocument,
   sessionReducer,
+  type ExplanationScope,
   type SessionAction,
   type SessionMode,
   type SessionStart,
   type SessionUpdate,
   type TranslationDisplay,
 } from '../shared/session'
-import type { StudyCategory } from '../shared/study'
+import type { ExplanationDetail, StudyCategory } from '../shared/study'
 import type { AppEvent } from '../shared/ipc'
 
 export type TranslationRequest = { id: number; signal: AbortSignal }
 export type ExplainRequest = {
   id: number
   cardId: string
+  scope: ExplanationScope
   signal: AbortSignal
   selection: string
   sentence: string
@@ -81,8 +83,8 @@ export class TranslationState {
     return this.apply({ kind: 'mode', generation, mode })
   }
 
-  toggleReveal(generation: number, sentenceId: string) {
-    return this.apply({ kind: 'toggle-reveal', generation, sentenceId })
+  selectInspection(generation: number, id: string | null) {
+    return this.apply({ kind: 'inspect-select', generation, id })
   }
 
   beginExplain(
@@ -99,15 +101,28 @@ export class TranslationState {
     const index = sentences.findIndex((s) => s.id === sentenceId)
     const current = sentences[index]
     if (!current || !current.source.trim()) return undefined
+    const lower = trimmed.toLowerCase()
+    const existing = state.explanations.find(
+      (card) =>
+        card.status !== 'error' &&
+        card.sentenceId === sentenceId &&
+        card.selection.toLowerCase() === lower,
+    )
+    if (existing) {
+      this.selectInspection(generation, existing.id)
+      return undefined
+    }
+    const scope: ExplanationScope = trimmed === current.source.trim() ? 'sentence' : 'phrase'
     const cardId = `e${++this.explainCount}`
     this.apply({
       kind: 'explain-start',
       generation,
-      card: { id: cardId, sentenceId, selection: trimmed, status: 'loading' },
+      card: { id: cardId, sentenceId, selection: trimmed, scope, status: 'loading' },
     })
     return {
       id: generation,
       cardId,
+      scope,
       signal: this.explainController.signal,
       selection: trimmed,
       sentence: current.source,
@@ -130,7 +145,7 @@ export class TranslationState {
   }
 
   completeExplain(
-    request: { id: number; cardId: string; signal: AbortSignal },
+    request: { id: number; cardId: string; scope: ExplanationScope; signal: AbortSignal },
     result: {
       sentenceId: string
       selection: string
@@ -139,6 +154,7 @@ export class TranslationState {
       canonical: string
       category: StudyCategory
       explanation: string
+      detail: ExplanationDetail
     },
   ) {
     if (request.id !== this.state.generation || request.signal.aborted) return false
@@ -146,7 +162,7 @@ export class TranslationState {
       kind: 'explain-done',
       generation: request.id,
       id: request.cardId,
-      card: { id: request.cardId, status: 'ready', ...result },
+      card: { id: request.cardId, scope: request.scope, status: 'ready', ...result },
     })
   }
 

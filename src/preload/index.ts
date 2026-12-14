@@ -24,7 +24,7 @@ const bridge: Bridge = {
   startTranslation: requestMethod(channels.start),
   startReading: requestMethod(channels.startRead),
   setTranslationMode: requestMethod(channels.mode),
-  revealSentence: requestMethod(channels.reveal),
+  selectInspection: requestMethod(channels.inspect),
   getTranslationDisplay: requestMethod(channels.display),
   abortTranslation: requestMethod(channels.abort),
   copyTranslation: requestMethod(channels.copy),

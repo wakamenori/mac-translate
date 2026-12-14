@@ -12,16 +12,10 @@ import { glue, type Line } from '../../shared/segment'
 import type { Side } from '../../shared/ipc-requests'
 import type { DisplaySentence, ExplanationCard, TranslationDisplay } from '../../shared/session'
 import type { Settings } from '../../shared/settings'
-import { findRevisitMatches, type RevisitHint, type StudyCategory } from '../../shared/study'
+import { findRevisitMatches, type RevisitHint } from '../../shared/study'
 import { languageNames } from './language'
 
 type SendKey = Settings['sendKey']
-
-const categoryBadges: Record<StudyCategory, string> = {
-  vocabulary: '語彙',
-  idiom: '熟語',
-  syntax: '構文',
-}
 
 function sendKeyAction(event: KeyboardEvent, sendKey: SendKey) {
   if (event.nativeEvent.isComposing || event.keyCode === 229) return 'composing'
@@ -90,25 +84,63 @@ function FadeText({ text }: { text: string }) {
   return <>{nodes}</>
 }
 
-function renderHighlightedSource(text: string, hints: RevisitHint[]): ReactNode {
+function findPhraseRange(
+  text: string,
+  phrase: string | null,
+): { start: number; end: number } | null {
+  const trimmed = phrase?.trim() ?? ''
+  if (!text || !trimmed) return null
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
+  const match = new RegExp(escaped, 'i').exec(text)
+  if (!match || match[0].length === 0) return null
+  return { start: match.index, end: match.index + match[0].length }
+}
+
+function renderHighlightedSource(
+  text: string,
+  hints: RevisitHint[],
+  activePhrase: string | null,
+): ReactNode {
   const matches = findRevisitMatches(text, hints)
-  if (matches.length === 0) return text
-  const parts: ReactNode[] = []
-  let cursor = 0
+  const phraseRange = findPhraseRange(text, activePhrase)
+  if (matches.length === 0 && !phraseRange) return text
+  const cutSet = new Set<number>([0, text.length])
+  if (phraseRange) {
+    cutSet.add(phraseRange.start)
+    cutSet.add(phraseRange.end)
+  }
   for (const match of matches) {
-    if (match.start > cursor) parts.push(text.slice(cursor, match.start))
+    cutSet.add(match.start)
+    cutSet.add(match.end)
+  }
+  const cuts = [...cutSet].sort((a, b) => a - b)
+  const parts: ReactNode[] = []
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const start = cuts[i]
+    const end = cuts[i + 1]
+    if (start === undefined || end === undefined || end <= start) continue
+    const slice = text.slice(start, end)
+    const inPhrase = phraseRange !== null && start >= phraseRange.start && end <= phraseRange.end
+    const revisit = matches.find((m) => start >= m.start && end <= m.end)
+    if (!inPhrase && !revisit) {
+      parts.push(slice)
+      continue
+    }
+    const className = [inPhrase ? 'active-phrase-mark' : '', revisit ? 'revisit-mark' : '']
+      .filter(Boolean)
+      .join(' ')
     parts.push(
       <span
-        key={match.start}
-        className="revisit-mark"
-        title={`前回の記録 (${match.hint.canonical}): ${match.hint.meaning}`}
+        key={start}
+        className={className}
+        {...(revisit
+          ? { title: `前回の記録 (${revisit.hint.canonical}): ${revisit.hint.meaning}` }
+          : {})}
       >
-        {text.slice(match.start, match.end)}
+        {slice}
       </span>,
     )
-    cursor = match.end
   }
-  if (cursor < text.length) parts.push(text.slice(cursor))
   return parts
 }
 
@@ -125,13 +157,11 @@ export function BilingualEditor({
   onCopy: (side: Side) => void
   onConnectionError: (message: string) => void
 }) {
-  const { lines, columns, direction, generation, mode, revealedIds, explanations } = session
+  const { lines, columns, direction, generation, mode, activeInspectionId, explanations } = session
   const [hover, setHover] = useState<string | null>(null)
-  const [activeSentenceId, setActiveSentenceId] = useState<string | null>(null)
-  const [dismissedCards, setDismissedCards] = useState<string[]>([])
   const selectionTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const explanationsRef = useRef(explanations)
-  explanationsRef.current = explanations
+  const sessionRef = useRef(session)
+  sessionRef.current = session
 
   useEffect(
     () => () => {
@@ -140,12 +170,8 @@ export function BilingualEditor({
     [],
   )
 
-  const isRead = mode === 'read'
-  const sides: Side[] = isRead
-    ? ['source', 'target']
-    : direction.source === 'en'
-      ? ['source', 'target']
-      : ['target', 'source']
+  const onHover = (sentenceId: string, on: boolean) =>
+    setHover((current) => (on ? sentenceId : current === sentenceId ? null : current))
 
   const requestExplain = (sentenceId: string, selection: string) => {
     void window.yakusu
@@ -153,33 +179,60 @@ export function BilingualEditor({
       .catch(() => onConnectionError('解説を取得できませんでした'))
   }
 
-  const toggleReveal = (sentenceId: string) => {
+  const selectInspection = (id: string | null) => {
     void window.yakusu
-      .revealSentence({ generation, sentenceId })
+      .selectInspection(id)
       .catch(() => onConnectionError('表示を更新できませんでした'))
   }
 
-  const handleSourceMouseUp = (event: MouseEvent<HTMLDivElement>) => {
-    if (!isRead || event.button !== 0) return
-    const cellEl = event.currentTarget
+  const removeStudy = (itemId: string) => {
+    void window.yakusu
+      .removeStudyItem({ itemId, generation })
+      .catch(() => onConnectionError('記録を削除できませんでした'))
+  }
+
+  const handleReadingMouseUp = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    const mainEl = event.currentTarget
     const clickedTarget = event.target instanceof Element ? event.target : null
     if (selectionTimer.current) clearTimeout(selectionTimer.current)
     selectionTimer.current = setTimeout(() => {
+      const currentSession = sessionRef.current
       const sel = window.getSelection()
-      if (!sel || sel.rangeCount === 0) return
-      if (sel.isCollapsed) {
+      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
         if (clickedTarget?.closest('a, button')) return
         const sentenceEl = clickedTarget?.closest('[data-sentence-id]')
-        const id = sentenceEl instanceof HTMLElement ? sentenceEl.dataset.sentenceId : undefined
-        if (id) setActiveSentenceId((current) => (current === id ? null : id))
+        const sentenceId =
+          sentenceEl instanceof HTMLElement ? sentenceEl.dataset.sentenceId : undefined
+        if (!sentenceId) return
+        const sentence = currentSession.lines
+          .flatMap((line) => line.sentences)
+          .find((s) => s.id === sentenceId)
+        if (!sentence || !sentence.source.trim()) return
+        const currentActive =
+          currentSession.explanations.find((c) => c.id === currentSession.activeInspectionId) ??
+          null
+        if (
+          currentActive &&
+          currentActive.sentenceId === sentenceId &&
+          currentActive.scope === 'sentence'
+        ) {
+          selectInspection(null)
+          return
+        }
+        const existing = currentSession.explanations.find(
+          (c) => c.sentenceId === sentenceId && c.scope === 'sentence' && c.status !== 'error',
+        )
+        if (existing) selectInspection(existing.id)
+        else requestExplain(sentenceId, sentence.source)
         return
       }
       const anchorEl =
         sel.anchorNode instanceof Element ? sel.anchorNode : (sel.anchorNode?.parentElement ?? null)
       const focusEl =
         sel.focusNode instanceof Element ? sel.focusNode : (sel.focusNode?.parentElement ?? null)
-      const anchorInside = Boolean(anchorEl && cellEl.contains(anchorEl))
-      const focusInside = Boolean(focusEl && cellEl.contains(focusEl))
+      const anchorInside = Boolean(anchorEl && mainEl.contains(anchorEl))
+      const focusInside = Boolean(focusEl && mainEl.contains(focusEl))
       if (!anchorInside && !focusInside) return
 
       const normalized = sel.toString().trim().replace(/\s+/g, ' ')
@@ -193,23 +246,265 @@ export function BilingualEditor({
         sentenceEl instanceof HTMLElement ? sentenceEl.dataset.sentenceId : undefined
       if (!sentenceId) return
 
-      setActiveSentenceId(sentenceId)
-      const lower = normalized.toLowerCase()
-      const duplicate = explanationsRef.current.some(
-        (card) =>
-          card.sentenceId === sentenceId &&
-          card.selection.toLowerCase() === lower &&
-          card.status !== 'error',
-      )
-      if (!duplicate) requestExplain(sentenceId, normalized)
+      requestExplain(sentenceId, normalized)
     }, 0)
   }
 
+  const rows = spacedLines(lines)
+
+  if (mode === 'read') {
+    const activeCard = explanations.find((card) => card.id === activeInspectionId) ?? null
+    const allSentences = lines.flatMap((line) => line.sentences)
+    const targetSentence = activeCard
+      ? (allSentences.find((s) => s.id === activeCard.sentenceId) ?? null)
+      : null
+
+    const renderInspector = (card: ExplanationCard | null) => {
+      if (!card) {
+        return (
+          <p className="inspector-placeholder">
+            わからない文を1クリックすると全体訳と重要語句・イディオムを表示します。語句をドラッグ選択すると辞書・ニュアンス・使い方の型を深掘りします。
+          </p>
+        )
+      }
+      if (card.scope === 'sentence') {
+        const sentenceJa =
+          targetSentence?.target.trim() || (card.status === 'ready' ? card.meaning : '')
+        return (
+          <div className="inspector-card" key={card.id}>
+            <div className="inspector-topbar">
+              <span className="inspector-kicker">文の訳と重要表現</span>
+              <button
+                className="inspector-close"
+                title="閉じる"
+                aria-label="閉じる"
+                onClick={() => selectInspection(null)}
+              >
+                ×
+              </button>
+            </div>
+            <p className="inspector-translation">
+              {sentenceJa ? <FadeText text={sentenceJa} /> : 'ほんやく中…'}
+            </p>
+            {card.status === 'loading' && (
+              <p className="inspector-loading">重要語句・イディオムを解析しています…</p>
+            )}
+            {card.status === 'error' && (
+              <div className="inspector-error-box">
+                <p className="inspector-error">{card.message}</p>
+                <button
+                  className="reading-pill"
+                  onClick={() => requestExplain(card.sentenceId, card.selection)}
+                >
+                  もう一度
+                </button>
+              </div>
+            )}
+            {card.status === 'ready' && card.detail.scope === 'sentence' && (
+              <>
+                {card.detail.vocab.length > 0 && (
+                  <div className="inspector-section">
+                    <div className="inspector-section-title">重要語句・イディオム</div>
+                    <div className="inspector-vocab-list">
+                      {card.detail.vocab.map((item, idx) => (
+                        <button
+                          className="inspector-vocab-item"
+                          key={`${item.term}-${idx}`}
+                          onClick={() => requestExplain(card.sentenceId, item.term)}
+                        >
+                          <span className="vocab-head">
+                            <span className="vocab-term" lang="en">
+                              {item.term}
+                            </span>
+                            <span className="vocab-pos">{item.pos}</span>
+                          </span>
+                          <span className="vocab-meaning">{item.meaning}</span>
+                          {item.note && <span className="vocab-note">{item.note}</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {card.detail.syntaxNote && (
+                  <div className="inspector-syntax-note">
+                    <div className="inspector-section-title">構文メモ</div>
+                    <p>{card.detail.syntaxNote}</p>
+                  </div>
+                )}
+                <div className="inspector-footer">
+                  <span className="inspector-saved">つまずき記録に保存済み</span>
+                  <button className="inspector-link" onClick={() => removeStudy(card.studyItemId)}>
+                    記録を取り消す
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )
+      }
+
+      return (
+        <div className="inspector-card" key={card.id}>
+          <div className="inspector-topbar">
+            <span className="inspector-kicker">語句・イディオム解説</span>
+            <button
+              className="inspector-close"
+              title="閉じる"
+              aria-label="閉じる"
+              onClick={() => selectInspection(null)}
+            >
+              ×
+            </button>
+          </div>
+          {card.status === 'loading' && (
+            <>
+              <div className="inspector-headword-row">
+                <span className="inspector-headword" lang="en">
+                  {card.selection}
+                </span>
+              </div>
+              <p className="inspector-loading">意味・ニュアンス・使い方の型を解析しています…</p>
+            </>
+          )}
+          {card.status === 'error' && (
+            <>
+              <div className="inspector-headword-row">
+                <span className="inspector-headword" lang="en">
+                  {card.selection}
+                </span>
+              </div>
+              <div className="inspector-error-box">
+                <p className="inspector-error">{card.message}</p>
+                <button
+                  className="reading-pill"
+                  onClick={() => requestExplain(card.sentenceId, card.selection)}
+                >
+                  もう一度
+                </button>
+              </div>
+            </>
+          )}
+          {card.status === 'ready' && card.detail.scope === 'phrase' && (
+            <>
+              <div className="inspector-headword-row">
+                <span className="inspector-headword" lang="en">
+                  {card.canonical}
+                </span>
+                <span className="vocab-pos">{card.detail.pos}</span>
+              </div>
+              <p className="inspector-translation">{card.meaning}</p>
+              <div className="inspector-section">
+                <div className="inspector-section-title">コアイメージ・ニュアンス</div>
+                <p className="inspector-body">{card.detail.nuance}</p>
+              </div>
+              {card.detail.pattern && (
+                <div className="inspector-section">
+                  <div className="inspector-section-title">使い方の型・コロケーション</div>
+                  <div className="inspector-pattern">{card.detail.pattern}</div>
+                </div>
+              )}
+              {card.detail.exampleEn && (
+                <div className="inspector-section">
+                  <div className="inspector-section-title">応用例文</div>
+                  <div className="inspector-example">
+                    <p className="inspector-example-en" lang="en">
+                      {card.detail.exampleEn}
+                    </p>
+                    {card.detail.exampleJa && (
+                      <p className="inspector-example-ja">{card.detail.exampleJa}</p>
+                    )}
+                  </div>
+                </div>
+              )}
+              <div className="inspector-footer">
+                {targetSentence && (
+                  <button
+                    className="inspector-link"
+                    onClick={() => requestExplain(card.sentenceId, targetSentence.source)}
+                  >
+                    文全体の訳と語句を見る →
+                  </button>
+                )}
+                <button className="inspector-link" onClick={() => removeStudy(card.studyItemId)}>
+                  記録を取り消す
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )
+    }
+
+    return (
+      <div className="reading-layout">
+        <div className="reading-main" onMouseUp={handleReadingMouseUp}>
+          <div className="reading-head">
+            <div className="column-head">
+              <span>{languageNames[direction.source]}</span>
+              <button
+                className="column-copy"
+                title="この列をコピー"
+                disabled={busy || !columns.source}
+                onClick={() => onCopy('source')}
+              >
+                コピー
+              </button>
+            </div>
+          </div>
+          {rows
+            .filter((row) => !row.empty)
+            .map(({ line, before }) => {
+              const parts: ReactNode[] = []
+              let previous = ''
+              for (const sentence of line.sentences) {
+                const text = sentence.source
+                if (previous && text) parts.push(glue(previous, text))
+                const hovered = hover === sentence.id
+                const active = activeCard?.sentenceId === sentence.id
+                const activePhrase =
+                  activeCard?.scope === 'phrase' && active ? activeCard.selection : null
+                parts.push(
+                  <span
+                    key={sentence.id}
+                    className="sentence"
+                    data-sentence-id={sentence.id}
+                    data-hover={hovered || undefined}
+                    data-active={active || undefined}
+                    onMouseEnter={() => onHover(sentence.id, true)}
+                    onMouseLeave={() => onHover(sentence.id, false)}
+                  >
+                    {renderHighlightedSource(text, revisitHints, activePhrase)}
+                  </span>,
+                )
+                if (text) previous = text
+              }
+              return (
+                <p
+                  className={`reading-para${before === 'start' ? '' : ` after-${before}`}`}
+                  lang={direction.source}
+                  key={line.sentences[0]?.id}
+                >
+                  {parts}
+                </p>
+              )
+            })}
+        </div>
+        <aside className="reading-side" lang="ja" aria-label="解説">
+          <div className="reading-head">
+            <div className="column-head">
+              <span>解説</span>
+            </div>
+          </div>
+          <div className="inspector-panel">{renderInspector(activeCard)}</div>
+        </aside>
+      </div>
+    )
+  }
+
+  const sides: Side[] = direction.source === 'en' ? ['source', 'target'] : ['target', 'source']
+
   const sentenceNode = (sentence: DisplaySentence, side: Side) => {
     const hovered = hover === sentence.id
-    const active = isRead && activeSentenceId === sentence.id
-    const onHover = (on: boolean) =>
-      setHover((current) => (on ? sentence.id : current === sentence.id ? null : current))
     const text = sentence[side]
     return {
       text,
@@ -219,138 +514,16 @@ export function BilingualEditor({
           className="sentence"
           data-sentence-id={sentence.id}
           data-hover={hovered || undefined}
-          data-active={active || undefined}
-          onMouseEnter={() => onHover(true)}
-          onMouseLeave={() => onHover(false)}
+          onMouseEnter={() => onHover(sentence.id, true)}
+          onMouseLeave={() => onHover(sentence.id, false)}
         >
-          {side === 'target' ? (
-            <FadeText text={text} />
-          ) : isRead ? (
-            renderHighlightedSource(text, revisitHints)
-          ) : (
-            text
-          )}
+          {side === 'target' ? <FadeText text={text} /> : text}
         </span>
       ),
     }
   }
 
-  const visibleExplanations = explanations.filter((card) => !dismissedCards.includes(card.id))
-  const hasNoAssistYet =
-    visibleExplanations.length === 0 &&
-    revealedIds.length === 0 &&
-    activeSentenceId === null &&
-    hover === null
-
-  const renderCard = (card: ExplanationCard) => {
-    if (card.status === 'loading') {
-      return (
-        <div className="study-card loading" key={card.id}>
-          <div className="study-card-head">
-            <span className="study-card-quote">{card.selection}</span>
-          </div>
-          <p className="study-card-loading">文脈と解説を整理しています…</p>
-        </div>
-      )
-    }
-    if (card.status === 'error') {
-      return (
-        <div className="study-card error" key={card.id}>
-          <div className="study-card-head">
-            <span className="study-card-quote">{card.selection}</span>
-            <button
-              className="study-remove-btn"
-              title="閉じる"
-              aria-label="閉じる"
-              onClick={() => setDismissedCards((prev) => [...prev, card.id])}
-            >
-              ×
-            </button>
-          </div>
-          <p className="study-error-text">{card.message}</p>
-          <button
-            className="reading-pill"
-            onClick={() => requestExplain(card.sentenceId, card.selection)}
-          >
-            もう一度
-          </button>
-        </div>
-      )
-    }
-    return (
-      <div className="study-card" key={card.id}>
-        <div className="study-card-head">
-          <div className="study-card-title">
-            <span className="study-canonical">{card.canonical}</span>
-            <span className="study-badge">{categoryBadges[card.category]}</span>
-          </div>
-          <button
-            className="study-remove-btn"
-            title="記録から削除"
-            aria-label="記録から削除"
-            onClick={() => {
-              void window.yakusu
-                .removeStudyItem({ itemId: card.studyItemId, generation })
-                .catch(() => onConnectionError('記録を削除できませんでした'))
-            }}
-          >
-            ×
-          </button>
-        </div>
-        <p className="study-meaning">{card.meaning}</p>
-        {card.explanation !== card.meaning && (
-          <p className="study-explanation">{card.explanation}</p>
-        )}
-      </div>
-    )
-  }
-
-  const readingAssistCell = (line: Line<DisplaySentence>, isFirstRow: boolean) => {
-    const lineIds = new Set(line.sentences.map((s) => s.id))
-    const cards = visibleExplanations.filter((card) => lineIds.has(card.sentenceId))
-    const revealed = line.sentences.filter((s) => revealedIds.includes(s.id))
-    const inspected =
-      line.sentences.find((s) => s.id === activeSentenceId) ??
-      line.sentences.find((s) => s.id === hover) ??
-      null
-
-    return (
-      <div className="pair-cell target reading-assist" lang="ja" key="target">
-        {cards.map(renderCard)}
-        {revealed.map((s) => (
-          <div className="revealed-translation" key={`reveal-${s.id}`}>
-            <p className="revealed-text">
-              {s.target ? <FadeText text={s.target} /> : busy ? 'ほんやく中…' : '訳文がありません'}
-            </p>
-            <button className="revealed-hide-btn" onClick={() => toggleReveal(s.id)}>
-              隠す
-            </button>
-          </div>
-        ))}
-        {inspected && (
-          <div className="reading-actions">
-            <button className="reading-pill" onClick={() => toggleReveal(inspected.id)}>
-              {revealedIds.includes(inspected.id) ? '訳を隠す' : '訳を見る'}
-            </button>
-            <button
-              className="reading-pill"
-              onClick={() => requestExplain(inspected.id, inspected.source)}
-            >
-              この文を解説
-            </button>
-          </div>
-        )}
-        {isFirstRow && hasNoAssistYet && (
-          <p className="reading-guide">
-            わからない語句を選択すると訳・解説と記録 · 文をクリックで1文操作
-          </p>
-        )}
-      </div>
-    )
-  }
-
-  const cell = (line: Line<DisplaySentence>, side: Side, isFirstRow: boolean) => {
-    if (isRead && side === 'target') return readingAssistCell(line, isFirstRow)
+  const cell = (line: Line<DisplaySentence>, side: Side) => {
     const parts: (string | ReturnType<typeof sentenceNode>['node'])[] = []
     let previous = ''
     for (const sentence of line.sentences) {
@@ -359,52 +532,38 @@ export function BilingualEditor({
       parts.push(node)
       if (text) previous = text
     }
-    const pending = !isRead && busy && side === 'target' && !line.sentences.some((s) => s.target)
+    const pending = busy && side === 'target' && !line.sentences.some((s) => s.target)
     return (
-      <div
-        className={`pair-cell ${side}${isRead && side === 'source' ? ' reading-source' : ''}`}
-        lang={direction[side]}
-        key={side}
-        onMouseUp={isRead && side === 'source' ? handleSourceMouseUp : undefined}
-      >
+      <div className={`pair-cell ${side}`} lang={direction[side]} key={side}>
         <div className="cell-text">{parts}</div>
         {pending && <span className="pending-line" aria-hidden="true" />}
       </div>
     )
   }
 
-  const rows = spacedLines(lines)
-  const firstNonEmptyIndex = rows.findIndex((row) => !row.empty)
-
   return (
     <div className="parallel">
       <div className="pair parallel-head">
-        {sides.map((side) =>
-          isRead && side === 'target' ? (
-            <div className="column-head" key={side}>
-              <span>リーディング補助</span>
-            </div>
-          ) : (
-            <div className="column-head" key={side}>
-              <span>{languageNames[direction[side]]}</span>
-              <button
-                className="column-copy"
-                title="この列をコピー"
-                disabled={busy || !columns[side]}
-                onClick={() => onCopy(side)}
-              >
-                コピー
-              </button>
-            </div>
-          ),
-        )}
+        {sides.map((side) => (
+          <div className="column-head" key={side}>
+            <span>{languageNames[direction[side]]}</span>
+            <button
+              className="column-copy"
+              title="この列をコピー"
+              disabled={busy || !columns[side]}
+              onClick={() => onCopy(side)}
+            >
+              コピー
+            </button>
+          </div>
+        ))}
       </div>
-      {rows.map(({ line, before, empty }, index) => (
+      {rows.map(({ line, before, empty }) => (
         <div
           className={`pair ${empty || before === 'start' ? '' : `after-${before}`}`}
           key={line.sentences[0]?.id}
         >
-          {sides.map((side) => cell(line, side, index === firstNonEmptyIndex))}
+          {sides.map((side) => cell(line, side))}
         </div>
       ))}
     </div>

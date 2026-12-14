@@ -395,6 +395,7 @@ a:hover {
 }
 
 .parallel:hover .column-copy:not(:disabled),
+.reading-main:hover .column-copy:not(:disabled),
 .column-copy:focus-visible {
   opacity: 1;
 }
@@ -431,30 +432,171 @@ a:hover {
   text-underline-offset: 4px;
 }
 
-.pair-cell.reading-assist {
-  font-family:
-    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Hiragino Sans', 'Hiragino Kaku Gothic ProN',
-    sans-serif;
-  font-size: 13px;
-  line-height: 1.65;
-  white-space: normal;
+.active-phrase-mark {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  border-radius: 3px;
+}
+
+.reading-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(300px, 0.85fr);
+  column-gap: 40px;
+  margin-bottom: 20px;
+}
+
+.reading-head {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--muted);
+  letter-spacing: 0.08em;
+  padding-bottom: 10px;
+  user-select: none;
+}
+
+.reading-main {
+  min-width: 0;
+}
+
+.reading-main .sentence {
+  cursor: pointer;
+}
+
+.reading-para {
+  font-size: 14.5px;
+  line-height: 1.82;
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.reading-head + .reading-para {
+  margin-top: 4px;
+}
+
+.reading-para:lang(en) {
+  font-family: 'Iowan Old Style', 'Charter', Georgia, serif;
+  font-size: 16.5px;
+  line-height: 1.82;
+}
+
+.reading-para.after-newline {
+  margin-top: 14px;
+}
+
+.reading-para.after-blank {
+  margin-top: 22px;
+}
+
+.reading-side {
+  min-width: 0;
+}
+
+.inspector-panel {
+  position: sticky;
+  top: 0;
+  margin-top: 4px;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.inspector-placeholder {
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--muted);
+  padding: 14px 16px;
+  border-radius: 11px;
+  border: 1px dashed var(--line-strong);
+}
+
+.inspector-card {
+  background: var(--elevated);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
+  gap: 12px;
+  animation: appear 0.14s ease-out;
+}
+
+.inspector-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
 }
 
-.reading-guide {
-  font-size: 12px;
-  line-height: 1.7;
+.inspector-kicker {
+  font-size: 10.5px;
+  font-weight: 650;
   color: var(--muted);
-  padding-top: 2px;
+  letter-spacing: 0.06em;
 }
 
-.reading-actions {
+.inspector-close {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+.inspector-close:hover {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.inspector-headword-row {
   display: flex;
+  align-items: baseline;
   flex-wrap: wrap;
-  gap: 6px;
-  padding-top: 2px;
+  gap: 8px;
+}
+
+.inspector-headword {
+  font-family: 'Iowan Old Style', 'Charter', Georgia, serif;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.inspector-translation {
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.72;
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+
+.inspector-loading {
+  font-size: 12.5px;
+  color: var(--muted);
+  animation: breathe 1.2s ease-in-out infinite;
+}
+
+.inspector-error-box {
+  background: var(--error-bg);
+  border: 1px solid color-mix(in srgb, var(--accent) 25%, transparent);
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.inspector-error {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--error-text);
 }
 
 .reading-pill {
@@ -476,133 +618,156 @@ a:hover {
   color: var(--accent);
 }
 
-.study-card {
-  background: var(--elevated);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 10px 12px;
+.inspector-section {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  animation: appear 0.16s ease-out;
+  gap: 6px;
 }
 
-.study-card.error {
-  background: var(--error-bg);
-  border-color: color-mix(in srgb, var(--accent) 25%, transparent);
+.inspector-section-title {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--muted);
+  letter-spacing: 0.05em;
 }
 
-.study-card-head {
+.inspector-body {
+  font-size: 12.5px;
+  line-height: 1.72;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+}
+
+.inspector-vocab-list {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 7px;
 }
 
-.study-card-title {
+.inspector-vocab-item {
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.inspector-vocab-item:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 4%, var(--bg));
+}
+
+.vocab-head {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  min-width: 0;
 }
 
-.study-canonical {
-  font-size: 13px;
+.vocab-term {
+  font-family: 'Iowan Old Style', 'Charter', Georgia, serif;
+  font-size: 14px;
   font-weight: 650;
   color: var(--ink);
-  letter-spacing: 0.01em;
 }
 
-.study-badge {
+.vocab-pos {
   font-size: 10px;
   font-weight: 600;
-  padding: 1px 6px;
+  padding: 1px 7px;
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent);
   white-space: nowrap;
 }
 
-.study-card-quote {
-  font-size: 12px;
-  font-weight: 550;
-  color: var(--ink-2);
-}
-
-.study-remove-btn {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--muted);
-  font-size: 14px;
-  line-height: 1;
-  flex-shrink: 0;
-}
-
-.study-remove-btn:hover {
-  background: var(--surface);
-  color: var(--ink);
-}
-
-.study-meaning {
-  font-size: 13.5px;
+.vocab-meaning {
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ink);
   line-height: 1.55;
 }
 
-.study-explanation {
-  font-size: 12px;
+.vocab-note {
+  font-size: 11.5px;
   color: var(--ink-2);
-  line-height: 1.65;
-  white-space: pre-wrap;
+  line-height: 1.62;
 }
 
-.study-card-loading {
-  font-size: 12px;
-  color: var(--muted);
-  animation: breathe 1.2s ease-in-out infinite;
-}
-
-.study-error-text {
-  font-size: 12px;
-  color: var(--error-text);
-}
-
-.revealed-translation {
+.inspector-pattern {
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.6;
+  padding: 7px 10px;
+  border-radius: 8px;
   background: var(--surface);
-  border-radius: 9px;
-  padding: 9px 12px;
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.revealed-text {
-  font-size: 13.5px;
-  line-height: 1.7;
   color: var(--ink);
-  white-space: pre-wrap;
-  flex: 1;
 }
 
-.revealed-hide-btn {
+.inspector-example {
+  border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  padding-left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.inspector-example-en {
+  font-family: 'Iowan Old Style', 'Charter', Georgia, serif;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.inspector-example-ja {
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.inspector-syntax-note {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.68;
+  color: var(--ink-2);
+}
+
+.inspector-footer {
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
   font-size: 11px;
   color: var(--muted);
-  padding: 1px 6px;
-  border-radius: 5px;
-  white-space: nowrap;
-  flex-shrink: 0;
 }
 
-.revealed-hide-btn:hover {
-  background: var(--elevated);
-  color: var(--ink);
+.inspector-saved {
+  color: var(--muted);
+}
+
+.inspector-link {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-2);
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 5px;
+}
+
+.inspector-link:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .draft-column {

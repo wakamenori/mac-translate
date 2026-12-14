@@ -238,6 +238,15 @@ export function App() {
         const state = latest.current
         if (!canAbort(state)) {
           lastEscape.current = null
+          if (
+            'activeInspectionId' in state &&
+            state.activeInspectionId !== null &&
+            state.mode === 'read'
+          ) {
+            void window.yakusu
+              .selectInspection(null)
+              .catch(() => setConnectionError('表示を更新できませんでした'))
+          }
           return
         }
         const time = performance.now()
@@ -511,7 +520,7 @@ export function App() {
             <span className="footer-hint">
               {'source' in session
                 ? session.mode === 'read'
-                  ? '語句を選択して解説と記録 · ⌘L で全文訳を表示'
+                  ? '文を1クリックまたは語句を選択して解説 · ⌘L で全文訳を表示'
                   : '選択なしで ⌘C で訳文をコピー · ⌘L でリーディング'
                 : `入力して ${sendShortcutLabel} で翻訳`}
             </span>

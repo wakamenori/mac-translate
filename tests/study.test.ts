@@ -29,7 +29,7 @@ const textContentSchema = z.object({
 })
 
 describe('parseExplanation', () => {
-  it('parses tagged output, multiline continuations, fallbacks, and refusals', () => {
+  it('parses rich phrase tags, multiline continuations, legacy fallbacks, and refusals', () => {
     expect(parseExplanation('   ', 'albeit')).toBeNull()
     expect(parseExplanation('<<refused>>', 'albeit')).toBeNull()
 
@@ -37,19 +37,36 @@ describe('parseExplanation', () => {
       parseExplanation(
         [
           '[meaning] 〜を犠牲にして',
-          '[canonical] at the expense of ~',
+          '[canonical] at the expense of A',
           '[category] idiom',
-          '[explanation] 前置詞句として働き、何かを得る代償を示します。',
-          '後半の名詞が犠牲になる対象です。',
+          '[pos] イディオム・前置詞句',
+          '[nuance] 何かを得る代償としてAを損なうコアイメージです。',
+          '単なるコストではなくトレードオフのニュアンスを含みます。',
+          '[pattern] V + at the expense of + 名詞',
+          '[example_en] Speed came at the expense of clarity.',
+          '[example_ja] 明快さを犠牲にして速度が優先された。',
         ].join('\n'),
         'at the expense of',
+        'phrase',
       ),
     ).toEqual({
       meaning: '〜を犠牲にして',
-      canonical: 'at the expense of ~',
+      canonical: 'at the expense of A',
       category: 'idiom',
-      explanation:
-        '前置詞句として働き、何かを得る代償を示します。\n後半の名詞が犠牲になる対象です。',
+      explanation: [
+        '何かを得る代償としてAを損なうコアイメージです。\n単なるコストではなくトレードオフのニュアンスを含みます。',
+        '型: V + at the expense of + 名詞',
+        '例: Speed came at the expense of clarity. (明快さを犠牲にして速度が優先された。)',
+      ].join('\n'),
+      detail: {
+        scope: 'phrase',
+        pos: 'イディオム・前置詞句',
+        nuance:
+          '何かを得る代償としてAを損なうコアイメージです。\n単なるコストではなくトレードオフのニュアンスを含みます。',
+        pattern: 'V + at the expense of + 名詞',
+        exampleEn: 'Speed came at the expense of clarity.',
+        exampleJa: '明快さを犠牲にして速度が優先された。',
+      },
     })
 
     expect(parseExplanation('[meaning] とはいえ\n[category] syntax', '  albeit ')).toEqual({
@@ -57,6 +74,14 @@ describe('parseExplanation', () => {
       canonical: 'albeit',
       category: 'syntax',
       explanation: 'とはいえ',
+      detail: {
+        scope: 'phrase',
+        pos: '語句・表現',
+        nuance: 'とはいえ',
+        pattern: '',
+        exampleEn: '',
+        exampleJa: '',
+      },
     })
 
     expect(parseExplanation('一時的な緩和策\n文脈では急場しのぎを指します。', 'stopgap')).toEqual({
@@ -64,6 +89,96 @@ describe('parseExplanation', () => {
       canonical: 'stopgap',
       category: 'vocabulary',
       explanation: '一時的な緩和策\n文脈では急場しのぎを指します。',
+      detail: {
+        scope: 'phrase',
+        pos: '語句・表現',
+        nuance: '一時的な緩和策\n文脈では急場しのぎを指します。',
+        pattern: '',
+        exampleEn: '',
+        exampleJa: '',
+      },
+    })
+  })
+
+  it('parses sentence-scope vocab items and optional syntax notes', () => {
+    expect(
+      parseExplanation(
+        [
+          '[meaning] 時間をかけて実用的な意味での信頼を築いた。',
+          '[canonical] over time',
+          '[category] idiom',
+          '[item] over time | イディオム | 時間をかけて | 徐々に変化・蓄積するニュアンスです。',
+          '[item] in a practical sense | 副詞句 | 実用的な意味で | 理論上ではなく実際の運用面を指します。',
+          '[item] build trust | 信頼を築く',
+          '[item] incomplete',
+          '[syntax] none',
+        ].join('\n'),
+        'They built trust over time in a practical sense.',
+        'sentence',
+      ),
+    ).toEqual({
+      meaning: '時間をかけて実用的な意味での信頼を築いた。',
+      canonical: 'over time',
+      category: 'idiom',
+      explanation:
+        'over time (時間をかけて): 徐々に変化・蓄積するニュアンスです。 / in a practical sense (実用的な意味で): 理論上ではなく実際の運用面を指します。 / build trust (信頼を築く)',
+      detail: {
+        scope: 'sentence',
+        vocab: [
+          {
+            term: 'over time',
+            pos: 'イディオム',
+            meaning: '時間をかけて',
+            note: '徐々に変化・蓄積するニュアンスです。',
+          },
+          {
+            term: 'in a practical sense',
+            pos: '副詞句',
+            meaning: '実用的な意味で',
+            note: '理論上ではなく実際の運用面を指します。',
+          },
+          {
+            term: 'build trust',
+            pos: '表現',
+            meaning: '信頼を築く',
+            note: '',
+          },
+        ],
+        syntaxNote: '',
+      },
+    })
+
+    expect(
+      parseExplanation(
+        [
+          '[meaning] それがシステムを不安定にさせた。',
+          '[category] syntax',
+          '[item] have O + 原形 | Oに〜させる | 意図せず結果を引き起こす使役です。',
+          '[syntax] have + 目的語 + 原形不定詞の使役構造です。',
+          '意図せず結果を引き起こす文脈でも使われます。',
+        ].join('\n'),
+        'That had the system fail.',
+        'sentence',
+      ),
+    ).toEqual({
+      meaning: 'それがシステムを不安定にさせた。',
+      canonical: 'have O + 原形',
+      category: 'syntax',
+      explanation:
+        'have O + 原形 (Oに〜させる): 意図せず結果を引き起こす使役です。\n構文メモ: have + 目的語 + 原形不定詞の使役構造です。\n意図せず結果を引き起こす文脈でも使われます。',
+      detail: {
+        scope: 'sentence',
+        vocab: [
+          {
+            term: 'have O + 原形',
+            pos: '表現',
+            meaning: 'Oに〜させる',
+            note: '意図せず結果を引き起こす使役です。',
+          },
+        ],
+        syntaxNote:
+          'have + 目的語 + 原形不定詞の使役構造です。\n意図せず結果を引き起こす文脈でも使われます。',
+      },
     })
   })
 })

@@ -1,25 +1,41 @@
 import type { Direction, Side } from './ipc-requests'
 import { parseOutput } from './parser'
 import { segmentDocument, type Line, type SourceDocument } from './segment'
-import type { StudyCategory } from './study'
+import type { ExplanationDetail, StudyCategory } from './study'
 
 export type Meta = { model: string; fallback: boolean }
 export type Failure = { message: string; action: 'retry' | 'settings' | 'usage' | 'none' }
 export type SessionMode = 'translate' | 'read'
+export type ExplanationScope = 'sentence' | 'phrase'
 export type ExplanationCard =
-  | { id: string; sentenceId: string; selection: string; status: 'loading' }
   | {
       id: string
       sentenceId: string
       selection: string
+      scope: ExplanationScope
+      status: 'loading'
+    }
+  | {
+      id: string
+      sentenceId: string
+      selection: string
+      scope: ExplanationScope
       status: 'ready'
       studyItemId: string
       meaning: string
       canonical: string
       category: StudyCategory
       explanation: string
+      detail: ExplanationDetail
     }
-  | { id: string; sentenceId: string; selection: string; status: 'error'; message: string }
+  | {
+      id: string
+      sentenceId: string
+      selection: string
+      scope: ExplanationScope
+      status: 'error'
+      message: string
+    }
 
 type StartInput = { mode?: SessionMode; source: string; direction: Direction; truncated: boolean }
 type Base = { generation: number }
@@ -29,7 +45,7 @@ type InputStage = {
   direction: Direction
   truncated: boolean
   meta: Meta | null
-  revealedIds: string[]
+  activeInspectionId: string | null
   explanations: ExplanationCard[]
 }
 type ActiveStage = { kind: 'requesting' | 'streaming' }
@@ -62,7 +78,7 @@ export type SessionStart =
 
 export type ReadingAction =
   | { kind: 'mode'; mode: SessionMode }
-  | { kind: 'toggle-reveal'; sentenceId: string }
+  | { kind: 'inspect-select'; id: string | null }
   | { kind: 'explain-start'; card: Extract<ExplanationCard, { status: 'loading' }> }
   | { kind: 'explain-done'; id: string; card: Extract<ExplanationCard, { status: 'ready' }> }
   | { kind: 'explain-error'; id: string; message: string }
@@ -116,14 +132,26 @@ function reduceReadingState<T extends InputStage>(state: T, event: ReadingAction
   switch (event.kind) {
     case 'mode':
       return state.mode === event.mode ? state : { ...state, mode: event.mode }
-    case 'toggle-reveal': {
-      const revealedIds = state.revealedIds.includes(event.sentenceId)
-        ? state.revealedIds.filter((id) => id !== event.sentenceId)
-        : [...state.revealedIds, event.sentenceId]
-      return { ...state, revealedIds }
+    case 'inspect-select': {
+      if (event.id !== null && !state.explanations.some((card) => card.id === event.id))
+        return state
+      return state.activeInspectionId === event.id
+        ? state
+        : { ...state, activeInspectionId: event.id }
     }
     case 'explain-start': {
       const lower = event.card.selection.toLowerCase()
+      const existing = state.explanations.find(
+        (card) =>
+          card.status !== 'error' &&
+          card.sentenceId === event.card.sentenceId &&
+          card.selection.toLowerCase() === lower,
+      )
+      if (existing) {
+        return state.activeInspectionId === existing.id
+          ? state
+          : { ...state, activeInspectionId: existing.id }
+      }
       const filtered = state.explanations.filter(
         (card) =>
           !(
@@ -132,7 +160,11 @@ function reduceReadingState<T extends InputStage>(state: T, event: ReadingAction
             card.selection.toLowerCase() === lower
           ),
       )
-      return { ...state, explanations: [...filtered, event.card] }
+      return {
+        ...state,
+        activeInspectionId: event.card.id,
+        explanations: [...filtered, event.card],
+      }
     }
     case 'explain-done': {
       const index = state.explanations.findIndex(
@@ -151,6 +183,7 @@ function reduceReadingState<T extends InputStage>(state: T, event: ReadingAction
         id: current.id,
         sentenceId: current.sentenceId,
         selection: current.selection,
+        scope: current.scope,
         status: 'error',
         message: event.message,
       }
@@ -167,7 +200,13 @@ function reduceReadingState<T extends InputStage>(state: T, event: ReadingAction
           return false
         return true
       })
-      return explanations.length === state.explanations.length ? state : { ...state, explanations }
+      if (explanations.length === state.explanations.length) return state
+      const activeInspectionId =
+        state.activeInspectionId !== null &&
+        explanations.some((card) => card.id === state.activeInspectionId)
+          ? state.activeInspectionId
+          : null
+      return { ...state, activeInspectionId, explanations }
     }
   }
 }
@@ -175,7 +214,7 @@ function reduceReadingState<T extends InputStage>(state: T, event: ReadingAction
 function isReadingAction(event: SessionAction): event is Base & ReadingAction {
   return (
     event.kind === 'mode' ||
-    event.kind === 'toggle-reveal' ||
+    event.kind === 'inspect-select' ||
     event.kind === 'explain-start' ||
     event.kind === 'explain-done' ||
     event.kind === 'explain-error' ||
@@ -205,7 +244,7 @@ export function sessionReducer(
         truncated: event.truncated,
         raw: '',
         meta: null,
-        revealedIds: [],
+        activeInspectionId: null,
         explanations: [],
         document: segmentDocument(event.source),
       }
@@ -223,7 +262,13 @@ export function sessionReducer(
   if ('lines' in state) {
     if (event.kind === 'abort') {
       const explanations = state.explanations.filter((card) => card.status !== 'loading')
-      return explanations.length === state.explanations.length ? state : { ...state, explanations }
+      if (explanations.length === state.explanations.length) return state
+      const activeInspectionId =
+        state.activeInspectionId !== null &&
+        explanations.some((card) => card.id === state.activeInspectionId)
+          ? state.activeInspectionId
+          : null
+      return { ...state, activeInspectionId, explanations }
     }
     return state
   }
@@ -245,12 +290,20 @@ export function sessionReducer(
         action: event.action,
         lines: readDocument(state, true).lines,
       }
-    case 'abort':
+    case 'abort': {
+      const explanations = state.explanations.filter((card) => card.status !== 'loading')
+      const activeInspectionId =
+        state.activeInspectionId !== null &&
+        explanations.some((card) => card.id === state.activeInspectionId)
+          ? state.activeInspectionId
+          : null
       return {
         ...state,
         kind: 'aborted',
-        explanations: state.explanations.filter((card) => card.status !== 'loading'),
+        activeInspectionId,
+        explanations,
         lines: readDocument(state, true).lines,
       }
+    }
   }
 }

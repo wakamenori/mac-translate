@@ -22,7 +22,7 @@ const catalog = {
   [channels.start]: translationText,
   [channels.startRead]: translationText,
   [channels.mode]: z.strictObject({ generation, mode: sessionMode }),
-  [channels.reveal]: z.strictObject({ generation, sentenceId }),
+  [channels.inspect]: z.string().min(1).max(64).nullable(),
   [channels.display]: z.undefined(),
   [channels.abort]: generation,
   [channels.copy]: side,

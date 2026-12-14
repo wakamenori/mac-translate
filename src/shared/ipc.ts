@@ -35,7 +35,7 @@ export const channels = {
   start: 'translation:start',
   startRead: 'translation:start-read',
   mode: 'translation:mode',
-  reveal: 'translation:reveal',
+  inspect: 'study:inspect',
   display: 'translation:display',
   abort: 'translation:abort',
   copy: 'translation:copy',
@@ -91,7 +91,7 @@ export type Bridge = {
   startTranslation: BridgeMethod<typeof channels.start>
   startReading: BridgeMethod<typeof channels.startRead>
   setTranslationMode: BridgeMethod<typeof channels.mode>
-  revealSentence: BridgeMethod<typeof channels.reveal>
+  selectInspection: BridgeMethod<typeof channels.inspect>
   getTranslationDisplay: BridgeMethod<typeof channels.display>
   abortTranslation: BridgeMethod<typeof channels.abort>
   copyTranslation: BridgeMethod<typeof channels.copy>

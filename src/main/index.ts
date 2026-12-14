@@ -476,7 +476,7 @@ async function explainSelection(request: IPCRequest<typeof channels.explain>) {
       },
     })
     if (job.id !== translation.session.generation || job.signal.aborted) return
-    const parsed = parseExplanation(raw, job.selection)
+    const parsed = parseExplanation(raw, job.selection, job.scope)
     if (!parsed) throw new ProviderError('refused')
     const latestTranslation =
       translation.sentenceTranslation(job.id, request.sentenceId) || job.sentenceTranslation
@@ -629,8 +629,8 @@ function setupIPC() {
   handleRequest(channels.mode, ({ generation, mode }) => {
     translation.setMode(generation, mode)
   })
-  handleRequest(channels.reveal, ({ generation, sentenceId }) => {
-    translation.toggleReveal(generation, sentenceId)
+  handleRequest(channels.inspect, (id) => {
+    translation.selectInspection(translation.session.generation, id)
   })
   handleRequest(channels.recording, ({ id, active }) => {
     if (active) startShortcutRecording(id)
