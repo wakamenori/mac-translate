@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import {
   formatStudyMarkdown,
@@ -42,7 +43,7 @@ export class StudyStore {
 
   constructor(private readonly baseDir: string) {
     this.capturesPath = join(baseDir, 'captures.json')
-    this.reviewsPath = join(baseDir, 'reviews.json')
+    this.reviewsPath = join(baseDir, 'reviews.sqlite')
     this.logPath = join(baseDir, 'study-log.md')
   }
 
@@ -65,12 +66,41 @@ export class StudyStore {
       .captures
   }
 
-  private readReviews(): StudyReviewEvent[] {
-    return readJsonFile(this.reviewsPath, reviewsFileSchema, { version: 1, reviews: [] }).reviews
+  private readReviews(db?: DatabaseSync): StudyReviewEvent[] {
+    const { reviews } = readJsonFile(join(this.baseDir, 'reviews.json'), reviewsFileSchema, {
+      version: 1,
+      reviews: [],
+    })
+    if (db?.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'reviews'").get()) {
+      for (const row of db.prepare('SELECT event FROM reviews ORDER BY rowid').all()) {
+        reviews.push(studyReviewEventSchema.parse(JSON.parse(z.string().parse(row.event))))
+      }
+    }
+    return reviews
   }
 
   listItems(): StudyItem[] {
-    return mergeStudyState(this.readCaptures(), this.readReviews())
+    using db = existsSync(this.reviewsPath)
+      ? new DatabaseSync(this.reviewsPath, { readOnly: true, timeout: 5000 })
+      : undefined
+    return mergeStudyState(this.readCaptures(), this.readReviews(db))
+  }
+
+  private updateLog(event?: StudyReviewEvent): StudyItem[] {
+    mkdirSync(this.baseDir, { recursive: true, mode: 0o700 })
+    writeFileSync(this.reviewsPath, '', { flag: 'a', mode: 0o600 })
+    using db = new DatabaseSync(this.reviewsPath, { timeout: 5000 })
+    db.exec('BEGIN IMMEDIATE')
+    const captures = this.readCaptures()
+    if (event) {
+      if (!captures.some((item) => item.id === event.itemId && !item.deletedAt)) return []
+      db.exec('CREATE TABLE IF NOT EXISTS reviews (event TEXT NOT NULL)')
+      db.prepare('INSERT INTO reviews (event) VALUES (?)').run(JSON.stringify(event))
+    }
+    const items = mergeStudyState(captures, this.readReviews(db))
+    this.writeAtomic(this.logPath, formatStudyMarkdown(items))
+    db.exec('COMMIT')
+    return items
   }
 
   summary(): StudySummary {
@@ -78,8 +108,7 @@ export class StudyStore {
   }
 
   ensureMarkdown(): string {
-    const items = this.listItems()
-    this.writeAtomic(this.logPath, formatStudyMarkdown(items))
+    this.updateLog()
     return this.logPath
   }
 
@@ -99,8 +128,7 @@ export class StudyStore {
       this.capturesPath,
       JSON.stringify({ version: 1, captures: [...captures, capture] }, null, 2),
     )
-    const items = this.listItems()
-    this.writeAtomic(this.logPath, formatStudyMarkdown(items))
+    const items = this.updateLog()
     const added = items.find((item) => item.id === capture.id)
     if (!added) throw new Error('Captured study item missing after merge')
     return added
@@ -117,7 +145,7 @@ export class StudyStore {
     })
     if (!updated) return false
     this.writeAtomic(this.capturesPath, JSON.stringify({ version: 1, captures: next }, null, 2))
-    this.writeAtomic(this.logPath, formatStudyMarkdown(this.listItems()))
+    this.updateLog()
     return true
   }
 
@@ -128,7 +156,6 @@ export class StudyStore {
     note?: string
     reviewedAt?: string
   }): StudyItem | null {
-    if (!this.listItems().some((item) => item.id === input.itemId)) return null
     const event = studyReviewEventSchema.parse({
       id: randomUUID(),
       itemId: input.itemId,
@@ -137,13 +164,7 @@ export class StudyStore {
       ...(input.status !== undefined ? { status: input.status } : {}),
       ...(input.note !== undefined ? { note: input.note } : {}),
     })
-    const reviews = this.readReviews()
-    this.writeAtomic(
-      this.reviewsPath,
-      JSON.stringify({ version: 1, reviews: [...reviews, event] }, null, 2),
-    )
-    const items = this.listItems()
-    this.writeAtomic(this.logPath, formatStudyMarkdown(items))
+    const items = this.updateLog(event)
     return items.find((item) => item.id === input.itemId) ?? null
   }
 }

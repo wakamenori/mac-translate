@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -277,7 +277,7 @@ it('can inspect a full-length sentence or a word surrounded by long sentences', 
 })
 
 describe('StudyStore writer separation', () => {
-  it('keeps captures.json and reviews.json independent across app and MCP instances with 0o600 permissions', () => {
+  it('keeps captures and reviews independent across app and MCP instances with 0o600 permissions', () => {
     const appStore = new StudyStore(studyDir)
     const mcpStore = new StudyStore(studyDir)
 
@@ -294,7 +294,6 @@ describe('StudyStore writer separation', () => {
       explanation: '代償を表す熟語です。',
     })
 
-    expect(readdirSync(studyDir).sort()).toEqual(['captures.json', 'study-log.md'])
     expect(statSync(appStore.capturesPath).mode & 0o777).toBe(0o600)
     expect(statSync(appStore.logPath).mode & 0o777).toBe(0o600)
 
@@ -358,6 +357,43 @@ describe('StudyStore writer separation', () => {
     const prompt = buildSocraticCoachPrompt(appStore.listItems())
     expect(prompt).toContain('at the expense of ~')
     expect(prompt).toContain('1問ずつ')
+  })
+
+  it('combines new reviews with existing reviews.json without rewriting the old file', () => {
+    const store = new StudyStore(studyDir)
+    const item = store.addCapture({
+      selection: 'cut corners',
+      sentence: 'Do not cut corners.',
+      sentenceTranslation: '手を抜かないで。',
+      contextBefore: '',
+      contextAfter: '',
+      canonical: 'cut corners',
+      category: 'idiom',
+      meaning: '手を抜く',
+      explanation: '必要な手順を省く。',
+    })
+    const legacy = join(studyDir, 'reviews.json')
+    const content = JSON.stringify({
+      version: 1,
+      reviews: [
+        {
+          id: '00000000-0000-4000-8000-000000000001',
+          itemId: item.id,
+          reviewedAt: '2026-01-01T00:00:00.000Z',
+          outcome: 'solved',
+        },
+      ],
+    })
+    writeFileSync(legacy, content)
+    store.recordReview({
+      itemId: item.id,
+      outcome: 'solved',
+      reviewedAt: '2026-01-02T00:00:00.000Z',
+    })
+    expect(new StudyStore(studyDir).listItems()).toMatchObject([
+      { id: item.id, reviewCount: 2, status: 'mastered' },
+    ])
+    expect(readFileSync(legacy, 'utf8')).toBe(content)
   })
 })
 
