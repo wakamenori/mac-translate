@@ -22,6 +22,10 @@ const externalURLs = []
 shell.openExternal = async (url) => {
   externalURLs.push(url)
 }
+const revealedFiles = []
+shell.showItemInFolder = (file) => {
+  revealedFiles.push(file)
+}
 const fs = require('node:fs')
 const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = fs
 const { tmpdir } = require('node:os')
@@ -31,6 +35,7 @@ const root = resolve(__dirname, '..')
 const profile = mkdtempSync(join(tmpdir(), 'yakusu-smoke-'))
 const snapshotPath = join(profile, 'settings.snapshot.json')
 const quickShortcut = 'Command+Alt+Shift+F9'
+const readShortcut = 'Command+Alt+Shift+F8'
 const openShortcut = 'Command+Alt+Shift+F10'
 const rawPreload = join(profile, 'ipc-smoke-preload.cjs')
 writeFileSync(
@@ -71,6 +76,7 @@ if (keyless) {
   process.env.OPENAI_API_KEY = 'smoke-fake-openai'
 }
 process.env.YAKUSU_SHORTCUT = quickShortcut
+process.env.YAKUSU_READ_SHORTCUT = readShortcut
 process.env.YAKUSU_TRACE = keyless ? '0' : '1'
 delete process.env.ELECTRON_RENDERER_URL
 const registeredShortcuts = new Map()
@@ -129,6 +135,15 @@ const fakeFetch = async (url, init) => {
   )
   assert.equal(init.method, 'POST')
   const body = JSON.parse(init.body)
+  if (
+    body.messages[0].content.includes('[meaning]') &&
+    body.messages[0].content.includes('[canonical]')
+  ) {
+    calls.push({ url, stream: body.stream })
+    const explainOutput =
+      '[meaning] 文脈上の意味\n[canonical] subtle caveat\n[category] idiom\n[explanation] 文脈に応じた解説です。'
+    return new Response(data(explainOutput) + 'data: [DONE]\n\n')
+  }
   const tagged = body.messages[1].content
   assert.match(tagged, /^\[s1\] /)
   const input = tagged.replace(/^\[s\d+\] /gm, '')
@@ -179,16 +194,22 @@ async function checkRequestBoundary(win, evaluate) {
     'cancelChatGPTSignIn',
     'chatGPTModels',
     'copyTranslation',
+    'explainSelection',
     'forgetChatGPT',
     'getApp',
     'getTranslationDisplay',
     'openLink',
     'openPermissions',
+    'removeStudyItem',
     'replySelection',
+    'revealSentence',
+    'runStudyAction',
     'saveSettings',
     'setShortcutRecording',
+    'setTranslationMode',
     'signInChatGPT',
     'signOutChatGPT',
+    'startReading',
     'startTranslation',
     'subscribe',
     'unlockChatGPT',
@@ -232,10 +253,18 @@ async function checkRequestBoundary(win, evaluate) {
     ['translation:start', { text: 'invalid' }],
     ['translation:start', 'x'.repeat(1000001)],
     ['translation:start', 'This must never start.', 1],
+    ['translation:start-read'],
+    ['translation:start-read', { text: 'invalid' }],
+    ['translation:mode', { generation: 1, mode: 'unknown' }],
+    ['translation:reveal', { generation: 1, sentenceId: 's0' }],
     ['translation:abort', -1],
     ['translation:abort', 0.5],
     ['translation:copy', 1],
     ['translation:copy', 'renderer text'],
+    ['study:explain', { generation: 1, sentenceId: 's1', selection: '   ' }],
+    ['study:explain', { generation: -1, sentenceId: 's1', selection: 'word' }],
+    ['study:remove', { itemId: 'not-a-uuid' }],
+    ['study:action', 'unknown-action'],
     ['permissions:open', 1],
     ['link:open', 'file:///tmp/invalid'],
     ['link:open', 'https:example.com'],
@@ -289,7 +318,12 @@ async function checkRequestBoundary(win, evaluate) {
 
 async function checkRestored(path, open = openShortcut) {
   try {
-    await waitUntil(() => registeredShortcuts.has(quickShortcut) && registeredShortcuts.has(open))
+    await waitUntil(
+      () =>
+        registeredShortcuts.has(quickShortcut) &&
+        registeredShortcuts.has(readShortcut) &&
+        registeredShortcuts.has(open),
+    )
   } catch (error) {
     throw new Error(`Shortcut recording did not restore registration after ${path}`, {
       cause: error,
@@ -516,6 +550,58 @@ app.once('browser-window-created', (_event, win) => {
       await waitUntil(() => evaluate('!!document.querySelector(".copy-toast")'))
       await evaluate('window.yakusu.copyTranslation("source")')
       assert.equal(clipboardWrites.at(-1), 'test')
+
+      await evaluate('window.yakusu.startReading("This has a subtle caveat.")')
+      await waitUntil(
+        async () =>
+          (await get()).translation.kind === 'done' && (await get()).translation.mode === 'read',
+      )
+      assert.equal(
+        await evaluate(
+          'document.querySelector(".pair-cell.target")?.textContent.includes("確認しました")',
+        ),
+        false,
+      )
+      const readGeneration = (await get()).translation.generation
+      await evaluate(
+        `window.yakusu.explainSelection(${JSON.stringify({ generation: readGeneration, sentenceId: 's1', selection: 'subtle caveat' })})`,
+      )
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelector(".study-card")?.textContent.includes("文脈上の意味") && document.querySelector(".study-card")?.textContent.includes("subtle caveat")',
+        ),
+      )
+      assert.equal((await get()).study.learningCount, 1)
+
+      await evaluate('window.yakusu.startReading("Another subtle caveat appears here.")')
+      await waitUntil(
+        async () =>
+          (await get()).translation.kind === 'done' &&
+          (await get()).translation.generation > readGeneration,
+      )
+      await waitUntil(() =>
+        evaluate('document.querySelector(".revisit-mark")?.textContent === "subtle caveat"'),
+      )
+      const promptResult = await evaluate('window.yakusu.runStudyAction("copy-prompt")')
+      assert.equal(promptResult.ok, true)
+      assert.match(clipboardWrites.at(-1), /subtle caveat/)
+      const mcpResult = await evaluate('window.yakusu.runStudyAction("copy-mcp")')
+      assert.equal(mcpResult.ok, true)
+      assert.match(clipboardWrites.at(-1), /mcpServers/)
+      const openLogResult = await evaluate('window.yakusu.runStudyAction("open-log")')
+      assert.equal(openLogResult.ok, true)
+      assert.equal(revealedFiles.length, 1)
+
+      const secondGeneration = (await get()).translation.generation
+      await evaluate(
+        `window.yakusu.setTranslationMode(${JSON.stringify({ generation: secondGeneration, mode: 'translate' })})`,
+      )
+      await waitUntil(() =>
+        evaluate(
+          'document.querySelector(".pair-cell.target")?.textContent.includes("確認しました")',
+        ),
+      )
+
       await click(evaluate, 'button[title="新しい文章を入力 ⌘N"]')
       await waitUntil(() => evaluate('!!document.querySelector(".draft-input")'))
       assert.equal((await get()).translation.kind, 'idle')
@@ -589,7 +675,7 @@ app.once('browser-window-created', (_event, win) => {
       await openSettings(evaluate)
       await waitUntil(() =>
         evaluate(
-          'document.querySelectorAll(".shortcut-setting")[1]?.querySelector(".warning")?.textContent.includes("登録できません")',
+          'document.querySelectorAll(".shortcut-setting")[2]?.querySelector(".warning")?.textContent.includes("登録できません")',
         ),
       )
       await closeSettings(evaluate)
@@ -602,6 +688,8 @@ app.once('browser-window-created', (_event, win) => {
       const trace = readFileSync(join(profile, 'trace.jsonl'), 'utf8')
       assert.ok(!trace.includes('new sentence.'))
       assert.ok(!trace.includes('確認しました'))
+      assert.ok(!trace.includes('subtle caveat'))
+      assert.ok(!trace.includes('文脈上の意味'))
 
       await saveSettings(evaluate, { shortcuts: { open: openShortcut } })
       await checkRestored('clearing the duplicate shortcut')

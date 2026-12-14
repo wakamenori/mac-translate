@@ -130,7 +130,11 @@ it('preserves both old files after a failed migration and carries forward each v
   const reopened = await reopen()
   expect(reopened.get()).toEqual({
     translation: { kind: 'api' },
-    shortcuts: { quick: 'Command+Shift+1', open: 'Command+Control+J' },
+    shortcuts: {
+      quick: 'Command+Shift+1',
+      read: 'Command+Shift+U',
+      open: 'Command+Control+J',
+    },
     sendKey: 'enter',
     launchAtLogin: true,
     appearance: 'dark',
@@ -312,4 +316,41 @@ it('leaves a newer snapshot intact even when old files remain', () => {
   writeFileSync(snapshotFile, future)
   expect(() => new SettingsStore(profile, {})).toThrow()
   expect(readFileSync(snapshotFile, 'utf8')).toBe(future)
+})
+
+it('upgrades a v1 snapshot without shortcuts.read and preserves a customized read shortcut across unrelated saves', async () => {
+  writeFileSync(
+    snapshotFile,
+    JSON.stringify({
+      version: 1,
+      settings: {
+        translation: { kind: 'api' },
+        shortcuts: { quick: 'Command+U', open: 'Command+Control+J' },
+        sendKey: 'mod-enter',
+        launchAtLogin: false,
+        appearance: 'system',
+      },
+      encryptedKeys: {},
+    }),
+  )
+  const store = await reopen()
+  expect(store.get().shortcuts.read).toBe('Command+Shift+U')
+  await store.save(
+    settingsUpdateSchema.parse({
+      settings: { shortcuts: { read: 'Command+Option+R' } },
+      keys: {},
+    }),
+  )
+  await store.save(
+    settingsUpdateSchema.parse({
+      settings: { shortcuts: { quick: 'Command+Option+Q' }, appearance: 'dark' },
+      keys: {},
+    }),
+  )
+  const restarted = await reopen()
+  expect(restarted.get().shortcuts).toEqual({
+    quick: 'Command+Option+Q',
+    read: 'Command+Option+R',
+    open: 'Command+Control+J',
+  })
 })

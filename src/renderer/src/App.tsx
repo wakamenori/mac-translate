@@ -21,6 +21,11 @@ declare global {
   }
 }
 const settingsAtom = atom<Settings>(defaultSettings)
+const shortcutLabels: Record<keyof Settings['shortcuts'], string> = {
+  quick: 'クイック翻訳',
+  read: 'リーディング',
+  open: 'アプリを開く',
+}
 function formatShortcut(accelerator: string) {
   return accelerator
     .replaceAll('Command', '⌘')
@@ -67,7 +72,7 @@ export function App() {
   const [settings, setSettings] = useAtom(settingsAtom)
   const [snapshot, setSnapshot] = useState<AppSettings | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const [toast, setToast] = useState('')
   const [visible, setVisible] = useState(!document.hidden)
   const [connectionError, setConnectionError] = useState('')
   const draftInput = useRef<HTMLTextAreaElement>(null)
@@ -76,9 +81,14 @@ export function App() {
   const lastEscape = useRef<{ generation: number; time: number } | null>(null)
   const pendingRevision = useRef(0)
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const targetText = 'columns' in session ? session.columns.target : ''
   const busy = isBusy(session)
+  const showToast = (message: string, duration = 1800) => {
+    setToast(message)
+    if (toastTimer.current) clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(''), duration)
+  }
   const clearFlush = () => {
     if (flushTimer.current) clearTimeout(flushTimer.current)
     flushTimer.current = null
@@ -90,9 +100,9 @@ export function App() {
     published.current = next
     setSession(next)
     if (next.generation !== previous.generation) {
-      if (copyTimer.current) clearTimeout(copyTimer.current)
-      copyTimer.current = null
-      setCopied(false)
+      if (toastTimer.current) clearTimeout(toastTimer.current)
+      toastTimer.current = null
+      setToast('')
     }
   }
   const accept = (next: TranslationDisplay) => {
@@ -130,13 +140,14 @@ export function App() {
         case 'settings':
           void refresh().catch(() => console.warn('settings-refresh-failed'))
           break
+        case 'study':
+          setSnapshot((current) => current && { ...current, study: event.study })
+          break
         case 'chatgptAccounts':
           setSnapshot((current) => current && { ...current, chatgptAccounts: event.accounts })
           break
         case 'copied':
-          setCopied(true)
-          if (copyTimer.current) clearTimeout(copyTimer.current)
-          copyTimer.current = setTimeout(() => setCopied(false), 1600)
+          showToast('訳文をコピーしました', 1600)
           break
         case 'openSettings':
           setSettingsOpen(true)
@@ -161,9 +172,9 @@ export function App() {
       if (document.hidden) {
         clearFlush()
         lastEscape.current = null
-        if (copyTimer.current) clearTimeout(copyTimer.current)
-        copyTimer.current = null
-        setCopied(false)
+        if (toastTimer.current) clearTimeout(toastTimer.current)
+        toastTimer.current = null
+        setToast('')
       } else {
         fetchDisplay()
         publish()
@@ -175,7 +186,7 @@ export function App() {
       unsubscribe()
       document.removeEventListener('visibilitychange', visibility)
       clearFlush()
-      if (copyTimer.current) clearTimeout(copyTimer.current)
+      if (toastTimer.current) clearTimeout(toastTimer.current)
     }
   }, [])
   useEffect(() => {
@@ -205,6 +216,14 @@ export function App() {
     void window.yakusu
       .abortTranslation(generation)
       .catch(() => setConnectionError('翻訳を中断できませんでした'))
+  }
+  const toggleMode = () => {
+    const current = latest.current
+    if (!('source' in current)) return
+    const mode = current.mode === 'read' ? 'translate' : 'read'
+    void window.yakusu
+      .setTranslationMode({ generation: current.generation, mode })
+      .catch(() => setConnectionError('表示を切り替えられませんでした'))
   }
   useEffect(() => {
     const keydown = (event: globalThis.KeyboardEvent) => {
@@ -237,6 +256,17 @@ export function App() {
       }
       if (
         event.metaKey &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        event.key.toLowerCase() === 'l' &&
+        'source' in latest.current
+      ) {
+        event.preventDefault()
+        toggleMode()
+      }
+      if (
+        event.metaKey &&
         event.key.toLowerCase() === 'c' &&
         !selectedText() &&
         'columns' in latest.current &&
@@ -257,8 +287,20 @@ export function App() {
       .startTranslation(text)
       .catch(() => setConnectionError('送信できませんでした'))
   }
+  const submitRead = (text: string) => {
+    void window.yakusu.startReading(text).catch(() => setConnectionError('送信できませんでした'))
+  }
+  const copyCoachPrompt = () => {
+    void window.yakusu
+      .runStudyAction('copy-prompt')
+      .then((res) => showToast(res.message))
+      .catch(() => setConnectionError('プロンプトをコピーできませんでした'))
+  }
   const sendShortcutLabel = formatSendKey(settings.sendKey)
   const quickShortcutLabel = formatShortcut(snapshot?.shortcuts.quick.accelerator ?? 'Command+U')
+  const readShortcutLabel = formatShortcut(
+    snapshot?.shortcuts.read.accelerator ?? 'Command+Shift+U',
+  )
   const method = settings.translation
   const planReady =
     method.kind === 'chatgpt' &&
@@ -282,7 +324,9 @@ export function App() {
               <span className="dir-arrow" aria-hidden="true">
                 →
               </span>
-              <strong>{languageNames[session.direction.target]}</strong>
+              <strong>
+                {session.mode === 'read' ? 'リーディング' : languageNames[session.direction.target]}
+              </strong>
             </>
           ) : (
             <>
@@ -308,6 +352,25 @@ export function App() {
                 ChatGPTの連携を確認
               </button>
             ))}
+          {snapshot && snapshot.study.learningCount > 0 && (
+            <button
+              className="header-btn study-review-btn"
+              title="記録したつまずき表現からAI復習プロンプトをコピー"
+              onClick={copyCoachPrompt}
+            >
+              <span>AI復習 ({snapshot.study.learningCount})</span>
+            </button>
+          )}
+          {'source' in session && (
+            <button
+              className={`header-btn ${session.mode === 'read' ? 'mode-active' : ''}`}
+              title={session.mode === 'read' ? '全文訳を表示 ⌘L' : '日本語を隠してリーディング ⌘L'}
+              onClick={toggleMode}
+            >
+              <span>{session.mode === 'read' ? '全文訳を表示' : 'リーディング'}</span>
+              <kbd className="kbd">⌘L</kbd>
+            </button>
+          )}
           {'source' in session && (
             <button className="header-btn" title="新しい文章を入力 ⌘N" onClick={startOver}>
               <span>新しい文章</span>
@@ -360,10 +423,16 @@ export function App() {
         {!('source' in session) ? (
           session.kind !== 'capturing' && (
             <div className="reading-flow">
-              <DraftEditor sendKey={settings.sendKey} onSubmit={submit} firstInput={draftInput} />
+              <DraftEditor
+                sendKey={settings.sendKey}
+                onSubmit={submit}
+                onSubmitRead={submitRead}
+                firstInput={draftInput}
+              />
               <p className="draft-hint">
                 ほかのアプリで文章を選んで <kbd className="kbd">{quickShortcutLabel}</kbd>{' '}
-                を押しても翻訳できます
+                で全文対訳、<kbd className="kbd">{readShortcutLabel}</kbd>{' '}
+                で日本語を隠してリーディングを開けます
               </p>
             </div>
           )
@@ -373,7 +442,13 @@ export function App() {
               <p className="notice">10,000字を超えたため、先頭の部分を翻訳しています</p>
             )}
 
-            <BilingualEditor session={session} busy={busy} onCopy={copy} />
+            <BilingualEditor
+              session={session}
+              busy={busy}
+              revisitHints={snapshot?.study.revisitHints ?? []}
+              onCopy={copy}
+              onConnectionError={setConnectionError}
+            />
 
             {session.kind === 'error' && (
               <div role="alert" className="error-card">
@@ -387,7 +462,12 @@ export function App() {
                   <UsageLink className="error-action-btn">使用量を確認</UsageLink>
                 )}
                 {session.action !== 'none' && (
-                  <button className="error-action-btn" onClick={() => submit(session.source)}>
+                  <button
+                    className="error-action-btn"
+                    onClick={() =>
+                      session.mode === 'read' ? submitRead(session.source) : submit(session.source)
+                    }
+                  >
                     もう一度
                   </button>
                 )}
@@ -430,16 +510,18 @@ export function App() {
           ) : (
             <span className="footer-hint">
               {'source' in session
-                ? '選択なしで ⌘C で訳文をコピー'
+                ? session.mode === 'read'
+                  ? '語句を選択して解説と記録 · ⌘L で全文訳を表示'
+                  : '選択なしで ⌘C で訳文をコピー · ⌘L でリーディング'
                 : `入力して ${sendShortcutLabel} で翻訳`}
             </span>
           )}
         </div>
       </footer>
 
-      {copied && (
+      {toast && (
         <div className="copy-toast" role="status">
-          訳文をコピーしました
+          {toast}
         </div>
       )}
 
@@ -663,10 +745,10 @@ function SettingsPanel({
           )}
 
           <h2>ショートカット</h2>
-          {(['quick', 'open'] as const).map((key, index) => (
+          {(['quick', 'read', 'open'] as const).map((key) => (
             <div className="shortcut-setting" key={key}>
               <label className="setting-row">
-                {index === 0 ? 'クイック翻訳' : 'アプリを開く'}
+                {shortcutLabels[key]}
                 <button
                   className={`shortcut-btn ${recording === key ? 'recording' : ''}`}
                   onClick={(event) => {
@@ -729,6 +811,47 @@ function SettingsPanel({
               <option value="dark">ダーク</option>
             </select>
           </label>
+
+          <h2>英語学習とAI連携</h2>
+          <p className="small muted">
+            つまずき記録: 学習中 {snapshot.study.learningCount}件 · 定着済み{' '}
+            {snapshot.study.masteredCount}件
+          </p>
+          <div className="study-settings-actions">
+            <button
+              className="secondary-button"
+              onClick={() => {
+                void window.yakusu
+                  .runStudyAction('copy-prompt')
+                  .then((res) => setMessage(res.message))
+                  .catch(() => setMessage('プロンプトをコピーできませんでした'))
+              }}
+            >
+              AI復習プロンプトをコピー
+            </button>
+            <button
+              className="secondary-button"
+              onClick={() => {
+                void window.yakusu
+                  .runStudyAction('copy-mcp')
+                  .then((res) => setMessage(res.message))
+                  .catch(() => setMessage('MCP設定をコピーできませんでした'))
+              }}
+            >
+              MCP設定をコピー
+            </button>
+            <button
+              className="secondary-button"
+              onClick={() => {
+                void window.yakusu
+                  .runStudyAction('open-log')
+                  .then((res) => setMessage(res.message))
+                  .catch(() => setMessage('学習ログを開けませんでした'))
+              }}
+            >
+              学習ログを表示
+            </button>
+          </div>
 
           <h2>選択した文章を使う</h2>
           <p className="small muted">

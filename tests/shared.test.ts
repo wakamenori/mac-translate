@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { emptyOutput, parseOutput } from '../src/shared/parser'
 import { segmentDocument, taggedInput } from '../src/shared/segment'
 import { parseSSE, type SSEState } from '../src/shared/sse'
-import { buildPrompt, directionFromText } from '../src/shared/prompts'
+import { buildExplainPrompt, buildPrompt, directionFromText } from '../src/shared/prompts'
 import { channels } from '../src/shared/ipc'
 import { requestSchemas } from '../src/shared/ipc-requests'
 import { defaultSettings } from '../src/shared/settings'
@@ -248,7 +248,55 @@ it('aborts capture before text is available and drops its delayed response', () 
   expect(sessionReducer(next, input)).toEqual(next)
 })
 
-it('validates copy side requests', () => {
+it('validates copy side and reading mode IPC requests', () => {
   expect(requestSchemas[channels.copy].parse('target')).toBe('target')
   expect(requestSchemas[channels.copy].safeParse('text from the renderer').success).toBe(false)
+  expect(
+    requestSchemas[channels.explain].parse({
+      generation: 1,
+      sentenceId: 's2',
+      selection: '  subtle caveat  ',
+    }),
+  ).toEqual({
+    generation: 1,
+    sentenceId: 's2',
+    selection: 'subtle caveat',
+  })
+  expect(
+    requestSchemas[channels.explain].safeParse({
+      generation: 1,
+      sentenceId: 's2',
+      selection: '   ',
+    }).success,
+  ).toBe(false)
+  expect(requestSchemas[channels.mode].parse({ generation: 1, mode: 'read' })).toEqual({
+    generation: 1,
+    mode: 'read',
+  })
+})
+
+it('builds distinct explanation prompts for phrase selections and full-sentence syntax breakdowns', () => {
+  const phrase = buildExplainPrompt({
+    direction: { source: 'en', target: 'ja' },
+    selection: 'at the expense of',
+    sentence: 'Speed came at the expense of clarity.',
+    sentenceTranslation: '明快さを犠牲にして速度が優先された。',
+    before: ['We shipped early.'],
+    after: [],
+  })
+  expect(phrase.system).toContain('[meaning]')
+  expect(phrase.system).toContain('vocabulary | idiom | syntax')
+  expect(phrase.input).toContain('Selected part:\nat the expense of')
+  expect(phrase.input).toContain('Context before:\nWe shipped early.')
+
+  const full = buildExplainPrompt({
+    direction: { source: 'en', target: 'ja' },
+    selection: 'Speed came at the expense of clarity.',
+    sentence: 'Speed came at the expense of clarity.',
+    sentenceTranslation: '',
+    before: [],
+    after: [],
+  })
+  expect(full.system).toContain('[category] syntax')
+  expect(full.input).not.toContain('Selected part:')
 })

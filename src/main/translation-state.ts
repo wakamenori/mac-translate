@@ -1,3 +1,4 @@
+import type { Direction } from '../shared/ipc-requests'
 import { joinLines } from '../shared/segment'
 import {
   canAbort,
@@ -6,18 +7,33 @@ import {
   readDocument,
   sessionReducer,
   type SessionAction,
+  type SessionMode,
   type SessionStart,
   type SessionUpdate,
   type TranslationDisplay,
 } from '../shared/session'
+import type { StudyCategory } from '../shared/study'
 import type { AppEvent } from '../shared/ipc'
 
 export type TranslationRequest = { id: number; signal: AbortSignal }
+export type ExplainRequest = {
+  id: number
+  cardId: string
+  signal: AbortSignal
+  selection: string
+  sentence: string
+  sentenceTranslation: string
+  before: string[]
+  after: string[]
+  direction: Direction
+}
 
 export class TranslationState {
   private state = initialSession
   private revision = 0
   private controller = new AbortController()
+  private explainController = new AbortController()
+  private explainCount = 0
   private firstOutput = false
   private awaitingDisplayRead = false
   private cachedDisplay = initialDisplay
@@ -35,6 +51,8 @@ export class TranslationState {
   begin(start: SessionStart): TranslationRequest {
     this.controller.abort()
     this.controller = new AbortController()
+    this.explainController.abort()
+    this.explainController = new AbortController()
     this.firstOutput = false
     const id = this.state.generation + 1
     this.apply({ ...start, generation: id })
@@ -53,8 +71,103 @@ export class TranslationState {
     if (generation !== this.state.generation || !canAbort(this.state)) return false
     this.controller.abort()
     this.controller = new AbortController()
+    this.explainController.abort()
+    this.explainController = new AbortController()
     this.apply({ kind: 'abort', generation })
     return true
+  }
+
+  setMode(generation: number, mode: SessionMode) {
+    return this.apply({ kind: 'mode', generation, mode })
+  }
+
+  toggleReveal(generation: number, sentenceId: string) {
+    return this.apply({ kind: 'toggle-reveal', generation, sentenceId })
+  }
+
+  beginExplain(
+    generation: number,
+    sentenceId: string,
+    selection: string,
+  ): ExplainRequest | undefined {
+    const state = this.state
+    if (generation !== state.generation || !('document' in state)) return undefined
+    const trimmed = selection.trim()
+    if (!trimmed) return undefined
+    const lines = 'lines' in state ? state.lines : readDocument(state, false).lines
+    const sentences = lines.flatMap((line) => line.sentences)
+    const index = sentences.findIndex((s) => s.id === sentenceId)
+    const current = sentences[index]
+    if (!current || !current.source.trim()) return undefined
+    const cardId = `e${++this.explainCount}`
+    this.apply({
+      kind: 'explain-start',
+      generation,
+      card: { id: cardId, sentenceId, selection: trimmed, status: 'loading' },
+    })
+    return {
+      id: generation,
+      cardId,
+      signal: this.explainController.signal,
+      selection: trimmed,
+      sentence: current.source,
+      sentenceTranslation: current.target,
+      before: sentences.slice(Math.max(0, index - 2), index).map((s) => s.source),
+      after: sentences.slice(index + 1, index + 3).map((s) => s.source),
+      direction: state.direction,
+    }
+  }
+
+  sentenceTranslation(generation: number, sentenceId: string): string {
+    if (generation !== this.state.generation) return ''
+    const display = this.display()
+    if (!('lines' in display)) return ''
+    for (const line of display.lines) {
+      const match = line.sentences.find((s) => s.id === sentenceId)
+      if (match) return match.target
+    }
+    return ''
+  }
+
+  completeExplain(
+    request: { id: number; cardId: string; signal: AbortSignal },
+    result: {
+      sentenceId: string
+      selection: string
+      studyItemId: string
+      meaning: string
+      canonical: string
+      category: StudyCategory
+      explanation: string
+    },
+  ) {
+    if (request.id !== this.state.generation || request.signal.aborted) return false
+    return this.apply({
+      kind: 'explain-done',
+      generation: request.id,
+      id: request.cardId,
+      card: { id: request.cardId, status: 'ready', ...result },
+    })
+  }
+
+  failExplain(request: { id: number; cardId: string; signal: AbortSignal }, message: string) {
+    if (request.id !== this.state.generation || request.signal.aborted) return false
+    return this.apply({
+      kind: 'explain-error',
+      generation: request.id,
+      id: request.cardId,
+      message,
+    })
+  }
+
+  removeExplanation(args: { generation?: number; studyItemId?: string; cardId?: string }) {
+    const generation = args.generation ?? this.state.generation
+    return this.apply({
+      kind: 'explain-remove',
+      generation,
+      ...(args.studyItemId !== undefined ? { studyItemId: args.studyItemId } : {}),
+      ...(args.cardId !== undefined ? { cardId: args.cardId } : {}),
+    })
   }
 
   display(): TranslationDisplay {

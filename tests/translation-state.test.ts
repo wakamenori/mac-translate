@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import { TranslationState } from '../src/main/translation-state'
 import type { AppEvent } from '../src/shared/ipc'
 import { directionFromText } from '../src/shared/prompts'
+import { canAbort } from '../src/shared/session'
 
 const input = {
   kind: 'input',
@@ -73,4 +74,78 @@ it('keeps the completed translation, which can no longer be aborted', () => {
   expect(done).toMatchObject({ kind: 'done', columns: { source: 'test', target: 'テスト' } })
   expect(state.abort(request.id)).toBe(false)
   expect(state.display()).toBe(done)
+})
+
+it('manages reading mode, sentence reveal, explanation lifecycle, and explanation abort while done', () => {
+  const state = new TranslationState(() => {})
+  const capture = state.begin({ kind: 'capture', mode: 'read' })
+  state.update(capture, {
+    kind: 'input',
+    source: 'First sentence. Second sentence with a subtle caveat.',
+    direction: { source: 'en', target: 'ja' },
+    truncated: false,
+  })
+  state.update(capture, {
+    kind: 'text',
+    text: '[s1] 一つ目の文。\n[s2] 微妙な注意点を含む二つ目の文。',
+  })
+  state.update(capture, { kind: 'done' })
+
+  expect(state.display()).toMatchObject({
+    kind: 'done',
+    mode: 'read',
+    revealedIds: [],
+    explanations: [],
+  })
+
+  state.toggleReveal(capture.id, 's2')
+  expect(state.display()).toMatchObject({ revealedIds: ['s2'] })
+  state.toggleReveal(capture.id, 's2')
+  expect(state.display()).toMatchObject({ revealedIds: [] })
+
+  const job = state.beginExplain(capture.id, 's2', ' subtle caveat ')
+  expect(job).toMatchObject({
+    id: capture.id,
+    selection: 'subtle caveat',
+    sentence: 'Second sentence with a subtle caveat.',
+    sentenceTranslation: '微妙な注意点を含む二つ目の文。',
+    before: ['First sentence.'],
+    after: [],
+  })
+  if (!job) throw new Error('Expected explain job')
+  expect(canAbort(state.display())).toBe(true)
+
+  const studyItemId = '00000000-0000-4000-8000-000000000010'
+  state.completeExplain(job, {
+    sentenceId: 's2',
+    selection: job.selection,
+    studyItemId,
+    meaning: '微妙な注意点',
+    canonical: 'subtle caveat',
+    category: 'idiom',
+    explanation: '見落としやすい条件を指します。',
+  })
+  expect(canAbort(state.display())).toBe(false)
+  expect(state.display()).toMatchObject({
+    explanations: [
+      {
+        id: job.cardId,
+        status: 'ready',
+        studyItemId,
+        canonical: 'subtle caveat',
+      },
+    ],
+  })
+
+  state.removeExplanation({ studyItemId })
+  expect(state.display()).toMatchObject({ explanations: [] })
+
+  const pendingExplain = state.beginExplain(capture.id, 's1', 'First sentence.')
+  if (!pendingExplain) throw new Error('Expected second explain job')
+  expect(state.abort(capture.id)).toBe(true)
+  expect(pendingExplain.signal.aborted).toBe(true)
+  expect(state.display()).toMatchObject({ kind: 'done', explanations: [] })
+
+  state.setMode(capture.id, 'translate')
+  expect(state.display()).toMatchObject({ mode: 'translate' })
 })
