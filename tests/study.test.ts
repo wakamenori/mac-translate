@@ -1,0 +1,386 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { z } from 'zod'
+import { createMcpDispatcher, resolveDataDir, startStdioServer } from '../src/main/mcp'
+import { StudyStore } from '../src/main/study-store'
+import {
+  buildSocraticCoachPrompt,
+  findRevisitMatches,
+  parseExplanation,
+  type RevisitHint,
+} from '../src/shared/study'
+
+let studyDir: string
+
+beforeEach(() => {
+  studyDir = mkdtempSync(join(tmpdir(), 'yakusu-study-test-'))
+})
+
+afterEach(() => {
+  rmSync(studyDir, { recursive: true, force: true })
+})
+
+const textContentSchema = z.object({
+  content: z.array(z.object({ type: z.literal('text'), text: z.string() })).min(1),
+  isError: z.boolean().optional(),
+})
+
+describe('parseExplanation', () => {
+  it('parses tagged output, multiline continuations, fallbacks, and refusals', () => {
+    expect(parseExplanation('   ', 'albeit')).toBeNull()
+    expect(parseExplanation('<<refused>>', 'albeit')).toBeNull()
+
+    expect(
+      parseExplanation(
+        [
+          '[meaning] 〜を犠牲にして',
+          '[canonical] at the expense of ~',
+          '[category] idiom',
+          '[explanation] 前置詞句として働き、何かを得る代償を示します。',
+          '後半の名詞が犠牲になる対象です。',
+        ].join('\n'),
+        'at the expense of',
+      ),
+    ).toEqual({
+      meaning: '〜を犠牲にして',
+      canonical: 'at the expense of ~',
+      category: 'idiom',
+      explanation:
+        '前置詞句として働き、何かを得る代償を示します。\n後半の名詞が犠牲になる対象です。',
+    })
+
+    expect(parseExplanation('[meaning] とはいえ\n[category] syntax', '  albeit ')).toEqual({
+      meaning: 'とはいえ',
+      canonical: 'albeit',
+      category: 'syntax',
+      explanation: 'とはいえ',
+    })
+
+    expect(parseExplanation('一時的な緩和策\n文脈では急場しのぎを指します。', 'stopgap')).toEqual({
+      meaning: '一時的な緩和策',
+      canonical: 'stopgap',
+      category: 'vocabulary',
+      explanation: '一時的な緩和策\n文脈では急場しのぎを指します。',
+    })
+  })
+})
+
+describe('findRevisitMatches', () => {
+  it('strips placeholders, enforces word boundaries and >=3 letters, and prefers longer non-overlapping matches', () => {
+    const hints: RevisitHint[] = [
+      {
+        itemId: '00000000-0000-4000-8000-000000000001',
+        canonical: 'in',
+        selection: 'in',
+        meaning: '中に',
+        sentence: 'in a box',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        itemId: '00000000-0000-4000-8000-000000000002',
+        canonical: 'expense',
+        selection: 'expense',
+        meaning: '費用',
+        sentence: 'travel expense',
+        createdAt: '2026-01-02T00:00:00.000Z',
+      },
+      {
+        itemId: '00000000-0000-4000-8000-000000000003',
+        canonical: 'at the expense of ~',
+        selection: 'at the expense of',
+        meaning: '〜を犠牲にして',
+        sentence: 'at the expense of quality',
+        createdAt: '2026-01-03T00:00:00.000Z',
+      },
+      {
+        itemId: '00000000-0000-4000-8000-000000000004',
+        canonical: '...caveat...',
+        selection: 'caveat',
+        meaning: '注意点',
+        sentence: 'one caveat',
+        createdAt: '2026-01-04T00:00:00.000Z',
+      },
+    ]
+
+    const text = 'Speed came AT THE EXPENSE OF safety, with one Caveat (not caveats) inside.'
+    const matches = findRevisitMatches(text, hints)
+    expect(matches.map((m) => [text.slice(m.start, m.end), m.hint.canonical])).toEqual([
+      ['AT THE EXPENSE OF', 'at the expense of ~'],
+      ['Caveat', '...caveat...'],
+    ])
+  })
+})
+
+describe('StudyStore writer separation', () => {
+  it('keeps captures.json and reviews.json independent across app and MCP instances with 0o600 permissions', () => {
+    const appStore = new StudyStore(studyDir)
+    const mcpStore = new StudyStore(studyDir)
+
+    const first = appStore.addCapture({
+      createdAt: '2026-04-01T10:00:00.000Z',
+      selection: 'at the expense of',
+      sentence: 'Speed came at the expense of clarity.',
+      sentenceTranslation: '明快さを犠牲にして速度が優先された。',
+      contextBefore: '',
+      contextAfter: '',
+      meaning: '〜を犠牲にして',
+      canonical: 'at the expense of ~',
+      category: 'idiom',
+      explanation: '代償を表す熟語です。',
+    })
+
+    expect(readdirSync(studyDir).sort()).toEqual(['captures.json', 'study-log.md'])
+    expect(statSync(appStore.capturesPath).mode & 0o777).toBe(0o600)
+    expect(statSync(appStore.logPath).mode & 0o777).toBe(0o600)
+
+    const review1 = mcpStore.recordReview({
+      itemId: first.id,
+      outcome: 'solved',
+      reviewedAt: '2026-04-01T11:00:00.000Z',
+    })
+    expect(review1?.status).toBe('learning')
+    expect(statSync(mcpStore.reviewsPath).mode & 0o777).toBe(0o600)
+
+    const second = appStore.addCapture({
+      createdAt: '2026-04-01T11:30:00.000Z',
+      selection: 'albeit',
+      sentence: 'He accepted the offer, albeit reluctantly.',
+      sentenceTranslation: 'しぶしぶではあったが、彼はその提案を受け入れた。',
+      contextBefore: '',
+      contextAfter: '',
+      meaning: '〜ではあるものの',
+      canonical: 'albeit',
+      category: 'vocabulary',
+      explanation: '譲歩を導く接続詞です。',
+    })
+
+    const review2 = mcpStore.recordReview({
+      itemId: first.id,
+      outcome: 'solved',
+      reviewedAt: '2026-04-01T12:00:00.000Z',
+    })
+    expect(review2).toMatchObject({
+      id: first.id,
+      status: 'mastered',
+      reviewCount: 2,
+      solvedCount: 2,
+    })
+
+    expect(appStore.summary()).toMatchObject({
+      learningCount: 1,
+      masteredCount: 1,
+      revisitHints: [expect.objectContaining({ itemId: second.id, canonical: 'albeit' })],
+    })
+
+    const reopened = mcpStore.recordReview({
+      itemId: first.id,
+      outcome: 'solved',
+      status: 'learning',
+      reviewedAt: '2026-04-01T13:00:00.000Z',
+    })
+    expect(reopened?.status).toBe('learning')
+    expect(appStore.summary().learningCount).toBe(2)
+
+    expect(appStore.deleteCapture(second.id)).toBe(true)
+    expect(appStore.deleteCapture(second.id)).toBe(false)
+    expect(mcpStore.listItems().map((item) => item.id)).toEqual([first.id])
+
+    const markdown = readFileSync(appStore.logPath, 'utf8')
+    expect(markdown).toContain('# Yakusu 英語つまずきログ')
+    expect(markdown).toContain('at the expense of ~')
+    expect(markdown).not.toContain('albeit')
+
+    const prompt = buildSocraticCoachPrompt(appStore.listItems())
+    expect(prompt).toContain('at the expense of ~')
+    expect(prompt).toContain('1問ずつ')
+  })
+})
+
+describe('MCP dispatcher and stdio server', () => {
+  it('handles initialize, tools, prompts, resources, and newline-delimited JSON-RPC over stdio', async () => {
+    const store = new StudyStore(studyDir)
+    const captured = store.addCapture({
+      createdAt: '2026-04-02T09:00:00.000Z',
+      selection: 'not so much A as B',
+      sentence: 'It is not so much a bug as a design choice.',
+      sentenceTranslation: 'それはバグというより設計上の選択だ。',
+      contextBefore: '',
+      contextAfter: '',
+      meaning: 'AというよりむしろB',
+      canonical: 'not so much ~ as ...',
+      category: 'syntax',
+      explanation: '比較構文で後半に重点を置きます。',
+    })
+
+    const dispatch = createMcpDispatcher(store)
+
+    const initResponse = await dispatch({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26' },
+    })
+    expect(initResponse).toEqual({
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        protocolVersion: '2025-03-26',
+        capabilities: { tools: {}, prompts: {}, resources: {} },
+        serverInfo: { name: 'yakusu', version: '0.1.0' },
+      },
+    })
+
+    expect(
+      await dispatch({
+        jsonrpc: '2.0',
+        method: 'notifications/initialized',
+      }),
+    ).toBeNull()
+
+    const listTools = await dispatch({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    expect(listTools).toMatchObject({
+      jsonrpc: '2.0',
+      id: 2,
+      result: {
+        tools: [
+          expect.objectContaining({ name: 'get_study_items' }),
+          expect.objectContaining({ name: 'get_weakness_summary' }),
+          expect.objectContaining({ name: 'record_review_result' }),
+        ],
+      },
+    })
+
+    const itemsCall = await dispatch({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'get_study_items', arguments: { status: 'learning', limit: 5 } },
+    })
+    if (!itemsCall || !('result' in itemsCall)) throw new Error('Expected result')
+    const itemsPayload = z
+      .object({
+        learningCount: z.number(),
+        items: z.array(z.object({ id: z.string(), canonical: z.string() })),
+      })
+      .parse(JSON.parse(textContentSchema.parse(itemsCall.result).content[0]?.text ?? '{}'))
+    expect(itemsPayload.learningCount).toBe(1)
+    expect(itemsPayload.items[0]?.id).toBe(captured.id)
+
+    const recordCall = await dispatch({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'record_review_result',
+        arguments: { itemId: captured.id, outcome: 'hinted', note: '後半のasに注意' },
+      },
+    })
+    if (!recordCall || !('result' in recordCall)) throw new Error('Expected result')
+    expect(textContentSchema.parse(recordCall.result).isError).toBeUndefined()
+
+    const summaryCall = await dispatch({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'get_weakness_summary' },
+    })
+    if (!summaryCall || !('result' in summaryCall)) throw new Error('Expected result')
+    const summaryPayload = z
+      .object({
+        learningCount: z.number(),
+        byCategory: z.object({ syntax: z.object({ learning: z.number() }) }),
+        strugglingItems: z.array(z.object({ id: z.string() })),
+      })
+      .parse(JSON.parse(textContentSchema.parse(summaryCall.result).content[0]?.text ?? '{}'))
+    expect(summaryPayload.byCategory.syntax.learning).toBe(1)
+    expect(summaryPayload.strugglingItems).toEqual([{ id: captured.id }])
+
+    const missingRecord = await dispatch({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: {
+        name: 'record_review_result',
+        arguments: { itemId: '00000000-0000-4000-8000-999999999999', outcome: 'solved' },
+      },
+    })
+    if (!missingRecord || !('result' in missingRecord)) throw new Error('Expected result')
+    expect(textContentSchema.parse(missingRecord.result).isError).toBe(true)
+
+    const promptsList = await dispatch({ jsonrpc: '2.0', id: 7, method: 'prompts/list' })
+    expect(promptsList).toMatchObject({
+      result: {
+        prompts: [
+          expect.objectContaining({ name: 'socratic-quiz' }),
+          expect.objectContaining({ name: 'narrow-reading' }),
+          expect.objectContaining({ name: 'weakness-diagnosis' }),
+        ],
+      },
+    })
+
+    const promptResultSchema = z.object({
+      messages: z.array(
+        z.object({
+          role: z.literal('user'),
+          content: z.object({ type: z.literal('text'), text: z.string() }),
+        }),
+      ),
+    })
+
+    for (const name of ['socratic-quiz', 'narrow-reading', 'weakness-diagnosis']) {
+      const promptRes = await dispatch({
+        jsonrpc: '2.0',
+        id: `prompt-${name}`,
+        method: 'prompts/get',
+        params: { name },
+      })
+      if (!promptRes || !('result' in promptRes)) throw new Error('Expected prompt result')
+      const parsedPrompt = promptResultSchema.parse(promptRes.result)
+      expect(parsedPrompt.messages[0]?.content.text).toContain('not so much ~ as ...')
+    }
+
+    const resourceRead = await dispatch({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'resources/read',
+      params: { uri: 'yakusu://study/log.md' },
+    })
+    if (!resourceRead || !('result' in resourceRead)) throw new Error('Expected resource result')
+    const parsedResource = z
+      .object({
+        contents: z.array(z.object({ uri: z.string(), mimeType: z.string(), text: z.string() })),
+      })
+      .parse(resourceRead.result)
+    expect(parsedResource.contents[0]).toMatchObject({
+      uri: 'yakusu://study/log.md',
+      mimeType: 'text/markdown',
+    })
+    expect(parsedResource.contents[0]?.text).toContain('not so much ~ as ...')
+
+    expect(resolveDataDir(['--data-dir', studyDir], {})).toBe(studyDir)
+    expect(resolveDataDir([], { YAKUSU_DATA_DIR: studyDir })).toBe(studyDir)
+
+    const input = new PassThrough()
+    const output = new PassThrough()
+    const lines: string[] = []
+    output.on('data', (chunk: Buffer) => {
+      for (const line of chunk.toString('utf8').split('\n')) {
+        if (line.trim()) lines.push(line)
+      }
+    })
+    const stop = startStdioServer(studyDir, input, output)
+    try {
+      input.write('not-json\n')
+      input.write(JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'ping' }) + '\n')
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(lines).toHaveLength(2)
+      expect(JSON.parse(lines[0] ?? '{}')).toMatchObject({ error: { code: -32700 } })
+      expect(JSON.parse(lines[1] ?? '{}')).toEqual({ jsonrpc: '2.0', id: 99, result: {} })
+    } finally {
+      stop()
+    }
+  })
+})
