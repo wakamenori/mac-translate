@@ -1,6 +1,7 @@
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -12,7 +13,13 @@ import { glue, type Line } from '../../shared/segment'
 import type { Side } from '../../shared/ipc-requests'
 import type { DisplaySentence, ExplanationCard, TranslationDisplay } from '../../shared/session'
 import type { Settings } from '../../shared/settings'
-import { findRevisitMatches, type RevisitHint } from '../../shared/study'
+import {
+  cleanCanonicalNeedle,
+  findRevisitMatches,
+  normalizeCanonicalKey,
+  type RevisitHint,
+  type SentenceVocabItem,
+} from '../../shared/study'
 import { languageNames } from './language'
 
 type SendKey = Settings['sendKey']
@@ -91,7 +98,9 @@ function findPhraseRange(
   const trimmed = phrase?.trim() ?? ''
   if (!text || !trimmed) return null
   const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+')
-  const match = new RegExp(escaped, 'i').exec(text)
+  const prefix = /^\w/.test(trimmed) ? '\\b' : ''
+  const suffix = /\w$/.test(trimmed) ? '\\b' : ''
+  const match = new RegExp(`${prefix}${escaped}${suffix}`, 'i').exec(text)
   if (!match || match[0].length === 0) return null
   return { start: match.index, end: match.index + match[0].length }
 }
@@ -144,6 +153,184 @@ function renderHighlightedSource(
   return parts
 }
 
+function explanationContent(card: ExplanationCard | null | undefined) {
+  if (card?.status === 'ready') return card
+  if (card?.status === 'loading') return card.partial
+  return undefined
+}
+
+function ReadingInspector({
+  card,
+  sentence,
+  term,
+  onHighlight,
+  onExplain,
+  onRemove,
+  onClose,
+}: {
+  card: ExplanationCard | null
+  sentence: DisplaySentence | undefined
+  term: SentenceVocabItem | undefined
+  onHighlight: (term: string | null) => void
+  onExplain: (sentenceId: string, selection?: string) => void
+  onRemove: (itemId: string) => void
+  onClose: () => void
+}) {
+  const result = explanationContent(card)
+  const detail = result?.detail
+  const meaning = result?.meaning ?? term?.meaning ?? ''
+  const pos = detail?.scope === 'phrase' ? detail.pos : term?.pos
+  const translation = meaning || (card?.scope === 'sentence' ? sentence?.target.trim() : '')
+  return (
+    <aside className="reading-side" lang="ja" aria-label="解説">
+      <div className="reading-head inspector-topbar">
+        {card?.scope === 'phrase' && sentence ? (
+          <button className="inspector-link" onClick={() => onExplain(card.sentenceId)}>
+            ← 文の訳と重要語句
+          </button>
+        ) : (
+          <span>{card ? '文の訳' : '解説'}</span>
+        )}
+        {card && (
+          <button
+            className="inspector-close"
+            title="閉じる"
+            aria-label="解説を閉じる"
+            onClick={onClose}
+          >
+            ×
+          </button>
+        )}
+      </div>
+      <div
+        className="inspector-panel"
+        key={card?.scope === 'sentence' ? card.sentenceId : card?.id}
+      >
+        {!card ? (
+          <div className="inspector-placeholder">
+            <p>文をクリックすると、訳と重要語句が表示されます。</p>
+            <p>語句を選択すると、使い方や例文を確認できます。</p>
+          </div>
+        ) : (
+          <div className="inspector-card">
+            {card.scope === 'phrase' && (
+              <div className="inspector-headword-row">
+                <span className="inspector-headword" lang="en">
+                  {card.status === 'ready' ? card.canonical : card.selection}
+                </span>
+                {pos && <span className="vocab-pos">{pos}</span>}
+              </div>
+            )}
+            {translation && (
+              <p className="inspector-translation">
+                {card.scope === 'sentence' ? <FadeText text={translation} /> : translation}
+              </p>
+            )}
+            {card.status === 'error' && (
+              <div className="inspector-error-box" role="alert">
+                <p>{card.message}</p>
+                <button
+                  className="reading-pill"
+                  onClick={() =>
+                    onExplain(card.sentenceId, card.scope === 'phrase' ? card.selection : undefined)
+                  }
+                >
+                  もう一度
+                </button>
+              </div>
+            )}
+            {detail?.scope === 'sentence' && (
+              <>
+                {detail.vocab.length > 0 && (
+                  <section className="inspector-section">
+                    <h2 className="inspector-section-title">重要語句・イディオム</h2>
+                    <div className="inspector-vocab-list">
+                      {detail.vocab.map((item) => (
+                        <button
+                          className="inspector-vocab-item"
+                          key={item.term}
+                          onMouseEnter={() => onHighlight(item.term)}
+                          onMouseLeave={() => onHighlight(null)}
+                          onFocus={() => onHighlight(item.term)}
+                          onBlur={() => onHighlight(null)}
+                          onClick={() => onExplain(card.sentenceId, item.term)}
+                        >
+                          <span className="vocab-head">
+                            <span className="vocab-term" lang="en">
+                              {item.term}
+                            </span>
+                            <span className="vocab-pos">{item.pos}</span>
+                          </span>
+                          <span className="vocab-meaning">{item.meaning}</span>
+                          {item.note && <span className="vocab-note">{item.note}</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+                {detail.syntaxNote && (
+                  <details className="inspector-syntax-note">
+                    <summary>構文メモ</summary>
+                    <p>{detail.syntaxNote}</p>
+                  </details>
+                )}
+              </>
+            )}
+            {detail?.scope === 'phrase' && (
+              <>
+                {detail.nuance && detail.nuance !== meaning && (
+                  <section className="inspector-section">
+                    <h2 className="inspector-section-title">ニュアンスと使い分け</h2>
+                    <p className="inspector-body">{detail.nuance}</p>
+                  </section>
+                )}
+                {detail.pattern && (
+                  <section className="inspector-section">
+                    <h2 className="inspector-section-title">よく使う形</h2>
+                    <p className="inspector-pattern">{detail.pattern}</p>
+                  </section>
+                )}
+                {detail.exampleEn && (
+                  <section className="inspector-section">
+                    <h2 className="inspector-section-title">例文</h2>
+                    <div className="inspector-example">
+                      <p className="inspector-example-en" lang="en">
+                        {detail.exampleEn}
+                      </p>
+                      {detail.exampleJa && (
+                        <p className="inspector-example-ja">{detail.exampleJa}</p>
+                      )}
+                    </div>
+                  </section>
+                )}
+              </>
+            )}
+            {card.status === 'loading' && (
+              <p className="inspector-loading" role="status">
+                {card.scope === 'phrase'
+                  ? '語句を調べています…'
+                  : translation
+                    ? '重要語句を調べています…'
+                    : '訳と重要語句を調べています…'}
+              </p>
+            )}
+            {card.status === 'ready' && (
+              <div className="inspector-footer">
+                <span>学習ログに保存済み</span>
+                <button className="inspector-link" onClick={() => onRemove(card.studyItemId)}>
+                  記録を取り消す
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </aside>
+  )
+}
+
+const doubleClickDelay = 500
+
 export function BilingualEditor({
   session,
   busy,
@@ -159,31 +346,62 @@ export function BilingualEditor({
 }) {
   const { lines, columns, direction, generation, mode, activeInspectionId, explanations } = session
   const [hover, setHover] = useState<string | null>(null)
-  const selectionTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const sessionRef = useRef(session)
-  sessionRef.current = session
-
-  useEffect(
-    () => () => {
-      if (selectionTimer.current) clearTimeout(selectionTimer.current)
-    },
-    [],
+  const [highlight, setHighlight] = useState<string | null>(null)
+  const [preview, setPreview] = useState<Extract<ExplanationCard, { status: 'loading' }> | null>(
+    null,
   )
+  const selectedCard = explanations.find((card) => card.id === activeInspectionId) ?? null
+  const selectedSentence = selectedCard?.scope === 'sentence' ? selectedCard.sentenceId : null
+  const activeCard = preview ?? selectedCard
+  const documentHints = useMemo(() => {
+    if (mode !== 'read' || !revisitHints.length) return []
+    const text = normalizeCanonicalKey(columns.source)
+    return revisitHints.filter((hint) =>
+      text.includes(cleanCanonicalNeedle(hint.canonical).toLowerCase()),
+    )
+  }, [columns.source, mode, revisitHints])
+  useEffect(() => setHighlight(null), [activeCard?.id, mode])
 
   const onHover = (sentenceId: string, on: boolean) =>
     setHover((current) => (on ? sentenceId : current === sentenceId ? null : current))
 
-  const requestExplain = (sentenceId: string, selection: string) => {
-    void window.yakusu
-      .explainSelection({ generation, sentenceId, selection })
-      .catch(() => onConnectionError('解説を取得できませんでした'))
+  const requestExplain = (sentenceId: string, selection?: string) => {
+    void window.yakusu.explainSelection({ generation, sentenceId, selection }).catch(() => {
+      setPreview((current) => (current?.sentenceId === sentenceId ? null : current))
+      onConnectionError('解説を取得できませんでした')
+    })
   }
 
   const selectInspection = (id: string | null) => {
+    setPreview(null)
     void window.yakusu
       .selectInspection(id)
       .catch(() => onConnectionError('表示を更新できませんでした'))
   }
+
+  useEffect(() => {
+    if (!preview) return
+    if (mode !== 'read' || selectedSentence === preview.sentenceId) {
+      setPreview(null)
+      return
+    }
+    const timer = setTimeout(() => {
+      requestExplain(preview.sentenceId)
+    }, doubleClickDelay)
+    const onMouseDown = (event: globalThis.MouseEvent) => {
+      if (event.detail > 1) setPreview(null)
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') selectInspection(null)
+    }
+    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [preview, mode, selectedSentence])
 
   const removeStudy = (itemId: string) => {
     void window.yakusu
@@ -193,247 +411,67 @@ export function BilingualEditor({
 
   const handleReadingMouseUp = (event: MouseEvent<HTMLDivElement>) => {
     if (event.button !== 0) return
-    const mainEl = event.currentTarget
-    const clickedTarget = event.target instanceof Element ? event.target : null
-    if (selectionTimer.current) clearTimeout(selectionTimer.current)
-    selectionTimer.current = setTimeout(() => {
-      const currentSession = sessionRef.current
-      const sel = window.getSelection()
-      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
-        if (clickedTarget?.closest('a, button')) return
-        const sentenceEl = clickedTarget?.closest('[data-sentence-id]')
-        const sentenceId =
-          sentenceEl instanceof HTMLElement ? sentenceEl.dataset.sentenceId : undefined
-        if (!sentenceId) return
-        const sentence = currentSession.lines
-          .flatMap((line) => line.sentences)
-          .find((s) => s.id === sentenceId)
-        if (!sentence || !sentence.source.trim()) return
-        const currentActive =
-          currentSession.explanations.find((c) => c.id === currentSession.activeInspectionId) ??
-          null
-        if (
-          currentActive &&
-          currentActive.sentenceId === sentenceId &&
-          currentActive.scope === 'sentence'
-        ) {
-          selectInspection(null)
-          return
-        }
-        const existing = currentSession.explanations.find(
-          (c) => c.sentenceId === sentenceId && c.scope === 'sentence' && c.status !== 'error',
-        )
-        if (existing) selectInspection(existing.id)
-        else requestExplain(sentenceId, sentence.source)
-        return
-      }
-      const anchorEl =
-        sel.anchorNode instanceof Element ? sel.anchorNode : (sel.anchorNode?.parentElement ?? null)
-      const focusEl =
-        sel.focusNode instanceof Element ? sel.focusNode : (sel.focusNode?.parentElement ?? null)
-      const anchorInside = Boolean(anchorEl && mainEl.contains(anchorEl))
-      const focusInside = Boolean(focusEl && mainEl.contains(focusEl))
-      if (!anchorInside && !focusInside) return
-
+    const target = event.target instanceof Element ? event.target : null
+    if (target?.closest('a, button')) return
+    const sel = window.getSelection()
+    if (sel && !sel.isCollapsed && sel.rangeCount) {
+      setPreview(null)
+      const range = sel.getRangeAt(0)
+      if (!event.currentTarget.contains(range.commonAncestorContainer)) return
+      const start = range.startContainer
+      const element = start instanceof Element ? start : start.parentElement
+      const sentenceId = element?.closest<HTMLElement>('[data-sentence-id]')?.dataset.sentenceId
       const normalized = sel.toString().trim().replace(/\s+/g, ' ')
-      if (normalized.length < 2 || normalized.length > 1200 || !/\p{Letter}/u.test(normalized))
-        return
-
-      const sentenceEl =
-        (anchorInside ? anchorEl?.closest('[data-sentence-id]') : null) ??
-        (focusInside ? focusEl?.closest('[data-sentence-id]') : null)
-      const sentenceId =
-        sentenceEl instanceof HTMLElement ? sentenceEl.dataset.sentenceId : undefined
-      if (!sentenceId) return
-
-      requestExplain(sentenceId, normalized)
-    }, 0)
+      if (sentenceId && normalized.length >= 2 && /\p{Letter}/u.test(normalized))
+        requestExplain(sentenceId, normalized)
+      return
+    }
+    const sentenceId = target?.closest<HTMLElement>('[data-sentence-id]')?.dataset.sentenceId
+    if (!sentenceId) return
+    if (activeCard?.sentenceId === sentenceId && activeCard.scope === 'sentence') {
+      selectInspection(null)
+      return
+    }
+    const existing = explanations.find(
+      (card) =>
+        card.sentenceId === sentenceId && card.scope === 'sentence' && card.status !== 'error',
+    )
+    if (existing) {
+      selectInspection(existing.id)
+      return
+    }
+    const sentence = lines.flatMap((line) => line.sentences).find((s) => s.id === sentenceId)
+    if (!sentence) return
+    setPreview({
+      id: sentenceId,
+      sentenceId,
+      scope: 'sentence',
+      selection: sentence.source,
+      status: 'loading',
+    })
   }
 
   const rows = spacedLines(lines)
 
   if (mode === 'read') {
-    const activeCard = explanations.find((card) => card.id === activeInspectionId) ?? null
-    const allSentences = lines.flatMap((line) => line.sentences)
     const targetSentence = activeCard
-      ? (allSentences.find((s) => s.id === activeCard.sentenceId) ?? null)
-      : null
-
-    const renderInspector = (card: ExplanationCard | null) => {
-      if (!card) {
-        return (
-          <p className="inspector-placeholder">
-            わからない文を1クリックすると全体訳と重要語句・イディオムを表示します。語句をドラッグ選択すると辞書・ニュアンス・使い方の型を深掘りします。
-          </p>
-        )
-      }
-      if (card.scope === 'sentence') {
-        const sentenceJa =
-          targetSentence?.target.trim() || (card.status === 'ready' ? card.meaning : '')
-        return (
-          <div className="inspector-card" key={card.id}>
-            <div className="inspector-topbar">
-              <span className="inspector-kicker">文の訳と重要表現</span>
-              <button
-                className="inspector-close"
-                title="閉じる"
-                aria-label="閉じる"
-                onClick={() => selectInspection(null)}
-              >
-                ×
-              </button>
-            </div>
-            <p className="inspector-translation">
-              {sentenceJa ? <FadeText text={sentenceJa} /> : 'ほんやく中…'}
-            </p>
-            {card.status === 'loading' && (
-              <p className="inspector-loading">重要語句・イディオムを解析しています…</p>
-            )}
-            {card.status === 'error' && (
-              <div className="inspector-error-box">
-                <p className="inspector-error">{card.message}</p>
-                <button
-                  className="reading-pill"
-                  onClick={() => requestExplain(card.sentenceId, card.selection)}
-                >
-                  もう一度
-                </button>
-              </div>
-            )}
-            {card.status === 'ready' && card.detail.scope === 'sentence' && (
-              <>
-                {card.detail.vocab.length > 0 && (
-                  <div className="inspector-section">
-                    <div className="inspector-section-title">重要語句・イディオム</div>
-                    <div className="inspector-vocab-list">
-                      {card.detail.vocab.map((item, idx) => (
-                        <button
-                          className="inspector-vocab-item"
-                          key={`${item.term}-${idx}`}
-                          onClick={() => requestExplain(card.sentenceId, item.term)}
-                        >
-                          <span className="vocab-head">
-                            <span className="vocab-term" lang="en">
-                              {item.term}
-                            </span>
-                            <span className="vocab-pos">{item.pos}</span>
-                          </span>
-                          <span className="vocab-meaning">{item.meaning}</span>
-                          {item.note && <span className="vocab-note">{item.note}</span>}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {card.detail.syntaxNote && (
-                  <div className="inspector-syntax-note">
-                    <div className="inspector-section-title">構文メモ</div>
-                    <p>{card.detail.syntaxNote}</p>
-                  </div>
-                )}
-                <div className="inspector-footer">
-                  <span className="inspector-saved">つまずき記録に保存済み</span>
-                  <button className="inspector-link" onClick={() => removeStudy(card.studyItemId)}>
-                    記録を取り消す
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        )
-      }
-
-      return (
-        <div className="inspector-card" key={card.id}>
-          <div className="inspector-topbar">
-            <span className="inspector-kicker">語句・イディオム解説</span>
-            <button
-              className="inspector-close"
-              title="閉じる"
-              aria-label="閉じる"
-              onClick={() => selectInspection(null)}
-            >
-              ×
-            </button>
-          </div>
-          {card.status === 'loading' && (
-            <>
-              <div className="inspector-headword-row">
-                <span className="inspector-headword" lang="en">
-                  {card.selection}
-                </span>
-              </div>
-              <p className="inspector-loading">意味・ニュアンス・使い方の型を解析しています…</p>
-            </>
-          )}
-          {card.status === 'error' && (
-            <>
-              <div className="inspector-headword-row">
-                <span className="inspector-headword" lang="en">
-                  {card.selection}
-                </span>
-              </div>
-              <div className="inspector-error-box">
-                <p className="inspector-error">{card.message}</p>
-                <button
-                  className="reading-pill"
-                  onClick={() => requestExplain(card.sentenceId, card.selection)}
-                >
-                  もう一度
-                </button>
-              </div>
-            </>
-          )}
-          {card.status === 'ready' && card.detail.scope === 'phrase' && (
-            <>
-              <div className="inspector-headword-row">
-                <span className="inspector-headword" lang="en">
-                  {card.canonical}
-                </span>
-                <span className="vocab-pos">{card.detail.pos}</span>
-              </div>
-              <p className="inspector-translation">{card.meaning}</p>
-              <div className="inspector-section">
-                <div className="inspector-section-title">コアイメージ・ニュアンス</div>
-                <p className="inspector-body">{card.detail.nuance}</p>
-              </div>
-              {card.detail.pattern && (
-                <div className="inspector-section">
-                  <div className="inspector-section-title">使い方の型・コロケーション</div>
-                  <div className="inspector-pattern">{card.detail.pattern}</div>
-                </div>
-              )}
-              {card.detail.exampleEn && (
-                <div className="inspector-section">
-                  <div className="inspector-section-title">応用例文</div>
-                  <div className="inspector-example">
-                    <p className="inspector-example-en" lang="en">
-                      {card.detail.exampleEn}
-                    </p>
-                    {card.detail.exampleJa && (
-                      <p className="inspector-example-ja">{card.detail.exampleJa}</p>
-                    )}
-                  </div>
-                </div>
-              )}
-              <div className="inspector-footer">
-                {targetSentence && (
-                  <button
-                    className="inspector-link"
-                    onClick={() => requestExplain(card.sentenceId, targetSentence.source)}
-                  >
-                    文全体の訳と語句を見る →
-                  </button>
-                )}
-                <button className="inspector-link" onClick={() => removeStudy(card.studyItemId)}>
-                  記録を取り消す
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )
-    }
+      ? lines.flatMap((line) => line.sentences).find((s) => s.id === activeCard.sentenceId)
+      : undefined
+    const captured = new Set(
+      explanations.flatMap((card) => (card.status === 'ready' ? [card.studyItemId] : [])),
+    )
+    const hints = documentHints.filter((hint) => !captured.has(hint.itemId))
+    const parent =
+      activeCard?.scope === 'phrase'
+        ? explanations.find(
+            (card) => card.scope === 'sentence' && card.sentenceId === activeCard.sentenceId,
+          )
+        : undefined
+    const detail = explanationContent(parent)?.detail
+    const term =
+      detail?.scope === 'sentence'
+        ? detail.vocab.find((item) => item.term === activeCard?.selection)
+        : undefined
 
     return (
       <div className="reading-layout">
@@ -459,21 +497,17 @@ export function BilingualEditor({
               for (const sentence of line.sentences) {
                 const text = sentence.source
                 if (previous && text) parts.push(glue(previous, text))
-                const hovered = hover === sentence.id
                 const active = activeCard?.sentenceId === sentence.id
                 const activePhrase =
-                  activeCard?.scope === 'phrase' && active ? activeCard.selection : null
+                  activeCard?.scope === 'phrase' ? activeCard.selection : highlight
                 parts.push(
                   <span
                     key={sentence.id}
                     className="sentence"
                     data-sentence-id={sentence.id}
-                    data-hover={hovered || undefined}
                     data-active={active || undefined}
-                    onMouseEnter={() => onHover(sentence.id, true)}
-                    onMouseLeave={() => onHover(sentence.id, false)}
                   >
-                    {renderHighlightedSource(text, revisitHints, activePhrase)}
+                    {renderHighlightedSource(text, hints, active ? activePhrase : null)}
                   </span>,
                 )
                 if (text) previous = text
@@ -489,14 +523,15 @@ export function BilingualEditor({
               )
             })}
         </div>
-        <aside className="reading-side" lang="ja" aria-label="解説">
-          <div className="reading-head">
-            <div className="column-head">
-              <span>解説</span>
-            </div>
-          </div>
-          <div className="inspector-panel">{renderInspector(activeCard)}</div>
-        </aside>
+        <ReadingInspector
+          card={activeCard}
+          sentence={targetSentence}
+          term={term}
+          onHighlight={setHighlight}
+          onExplain={requestExplain}
+          onRemove={removeStudy}
+          onClose={() => selectInspection(null)}
+        />
       </div>
     )
   }

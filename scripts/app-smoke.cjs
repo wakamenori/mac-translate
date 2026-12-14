@@ -124,6 +124,9 @@ require('node:child_process').spawn = (file) => {
 }
 let failOpenAI = true
 let finishSlowResponse
+let finishSentence
+let finishPhrase
+let interruptDrag = true
 const output = '[s1] 確認しました https://example.com/test'
 const data = (text) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`
 const fakeFetch = async (url, init) => {
@@ -135,18 +138,20 @@ const fakeFetch = async (url, init) => {
   )
   assert.equal(init.method, 'POST')
   const body = JSON.parse(init.body)
-  if (
-    body.messages[0].content.includes('[meaning]') &&
-    body.messages[0].content.includes('[canonical]')
-  ) {
-    calls.push({ url, stream: body.stream })
-    const explainOutput = body.messages[0].content.includes('[item]')
+  if (body.messages[0].content.includes('[canonical]')) {
+    const system = body.messages[0].content
+    const sentence = system.includes('[item]')
+    const reference = body.messages[1].content.includes('Reference sentence translation:')
+    if (sentence) assert.equal(system.includes('[meaning]'), !reference)
+    calls.push({ url, stream: body.stream, explanation: sentence ? 'sentence' : 'phrase' })
+    const explainOutput = sentence
       ? [
-          '[meaning] これには見落としやすい注意点がある。',
+          ...(reference ? [] : ['[meaning] これには見落としやすい注意点がある。']),
           '[canonical] subtle caveat',
           '[category] idiom',
           '[item] subtle caveat | 名詞句 | 見落としやすい注意点 | 表面上は目立たない留保条件を指します。',
-          '[syntax] none',
+          '[item] comes with | 句動詞 | 〜を伴う | ここでは条件が付くことを表します。',
+          '[syntax] この文では、注意点が何に付随するかに注目します。',
         ].join('\n')
       : [
           '[meaning] 文脈上の意味',
@@ -158,6 +163,32 @@ const fakeFetch = async (url, init) => {
           '[example_en] The benchmark comes with a subtle caveat.',
           '[example_ja] そのベンチマークには見落としやすい注意点がある。',
         ].join('\n')
+    if (sentence && body.messages[1].content.includes('Long context')) {
+      const split = explainOutput.indexOf('[item] comes with')
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            const encoder = new TextEncoder()
+            controller.enqueue(encoder.encode(data(explainOutput.slice(0, split))))
+            finishSentence = () => {
+              controller.enqueue(
+                encoder.encode(data(explainOutput.slice(split)) + 'data: [DONE]\n\n'),
+              )
+              controller.close()
+            }
+          },
+        }),
+      )
+    }
+    if (body.messages[1].content.endsWith('Selected part:\nsubtle caveat')) {
+      return new Promise((resolve) => {
+        finishPhrase = () => resolve(new Response(data(explainOutput) + 'data: [DONE]\n\n'))
+      })
+    }
+    if (interruptDrag && body.messages[1].content.endsWith('Selected part:\ndifferent condition')) {
+      interruptDrag = false
+      return new Response(data('[meaning] 途中の解説\n'))
+    }
     return new Response(data(explainOutput) + 'data: [DONE]\n\n')
   }
   const tagged = body.messages[1].content
@@ -203,6 +234,155 @@ const openSettings = (evaluate) => click(evaluate, 'button[aria-label=設定]')
 const closeSettings = (evaluate) => click(evaluate, 'button[aria-label=設定を閉じる]')
 const saveSettings = (evaluate, settings) =>
   evaluate(`window.yakusu.saveSettings(${JSON.stringify({ settings, keys: {} })})`)
+
+async function checkReading(win, evaluate, get) {
+  const source = 'This comes with a subtle caveat.\n\n' + 'Long context '.repeat(350) + 'applies.'
+  await evaluate(`window.yakusu.startReading(${JSON.stringify(source)})`)
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
+  await waitUntil(async () => (await get()).translation.kind === 'done')
+  const generation = (await get()).translation.generation
+  assert.equal(await evaluate('document.body.innerText.includes("確認しました")'), false)
+
+  const layout = () =>
+    evaluate(`(() => {
+    const paragraph = document.querySelectorAll('.reading-para')[1]
+    const main = document.querySelector('.reading-main')
+    const canvas = document.querySelector('.canvas')
+    return [paragraph.offsetTop, main.scrollHeight, canvas.scrollHeight, canvas.clientHeight]
+  })()`)
+  const before = await layout()
+  assert.equal(before[2], before[3])
+  const point = await evaluate(`(() => {
+    const node = document.querySelector('.reading-main .sentence').firstChild
+    const range = document.createRange()
+    const start = node.data.indexOf('subtle')
+    range.setStart(node, start)
+    range.setEnd(node, start + 6)
+    const rect = range.getBoundingClientRect()
+    return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
+  })()`)
+  const hit = (clickCount = 1) => {
+    for (const type of ['mouseDown', 'mouseUp']) {
+      win.webContents.sendInputEvent({ ...point, type, button: 'left', clickCount })
+    }
+  }
+  const requests = () => calls.flatMap((call) => call.explanation ?? [])
+  hit()
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-vocab-item")'))
+  assert.deepEqual(requests(), ['sentence'])
+  assert.equal(await evaluate('document.querySelectorAll(".vocab-term").length'), 1)
+  assert.equal((await get()).study.learningCount, 0)
+  finishSentence()
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-footer")'))
+  assert.deepEqual(await layout(), before)
+  assert.deepEqual(
+    await evaluate(
+      `[...document.querySelectorAll('.inspector-translation')].map(el => el.innerText)`,
+    ),
+    ['確認しました https://example.com/test'],
+  )
+  assert.equal(await evaluate("document.querySelectorAll('.inspector-close').length"), 1)
+  assert.equal(
+    await evaluate("document.querySelectorAll('.footer-copy-btn, .revisit-mark').length"),
+    0,
+  )
+  assert.ok(await evaluate("!!document.querySelector('button[aria-label=全文訳をコピー]')"))
+  assert.equal(await evaluate("document.querySelector('.inspector-syntax-note').open"), false)
+  assert.deepEqual(
+    await evaluate("[...document.querySelectorAll('.vocab-term')].map(el => el.innerText)"),
+    ['subtle caveat', 'comes with'],
+  )
+  await evaluate("document.querySelector('.inspector-vocab-item').focus()")
+  await waitUntil(() =>
+    evaluate('document.querySelector(".active-phrase-mark")?.textContent === "subtle caveat"'),
+  )
+  await click(evaluate, '.inspector-vocab-item')
+  await waitUntil(() => finishPhrase && evaluate('!!document.querySelector(".inspector-headword")'))
+  assert.equal(
+    await evaluate('document.querySelector(".inspector-translation")?.innerText'),
+    '見落としやすい注意点',
+  )
+  finishPhrase()
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-example-ja")'))
+  const explanation = await evaluate('document.querySelector(".inspector-panel").innerText')
+  for (const text of [
+    '文脈上の意味',
+    '一見すると気づきにくい注意点',
+    'have / carry a subtle caveat',
+    'The benchmark comes with a subtle caveat.',
+    'そのベンチマークには見落としやすい注意点がある。',
+  ]) {
+    assert.ok(explanation.includes(text), text)
+  }
+  assert.equal(
+    await evaluate('document.querySelector(".active-phrase-mark")?.textContent'),
+    'subtle caveat',
+  )
+  assert.equal(await evaluate('document.querySelectorAll(".inspector-card").length'), 1)
+  await click(evaluate, '.inspector-topbar .inspector-link')
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-vocab-item")'))
+  assert.deepEqual(requests(), ['sentence', 'phrase'])
+  assert.equal((await get()).study.learningCount, 2)
+  hit()
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
+
+  const toggle = () =>
+    evaluate(
+      'document.dispatchEvent(new KeyboardEvent("keydown", {key:"l", metaKey:true, bubbles:true}));true',
+    )
+  await evaluate('document.querySelector(".reading-main").scrollTop = 800')
+  await toggle()
+  await waitUntil(() => evaluate('!!document.querySelector(".parallel")'))
+  assert.ok(await evaluate('document.querySelector(".canvas").scrollTop > 500'))
+  await evaluate('document.querySelector(".canvas").scrollTop = 400')
+  await toggle()
+  await waitUntil(() => evaluate('!!document.querySelector(".reading-main")'))
+  const restored = await evaluate('document.querySelector(".reading-main").scrollTop')
+  assert.ok(restored > 0 && restored < 800)
+
+  const nextSource = 'This comes with a different condition.'
+  await evaluate(`window.yakusu.startReading(${JSON.stringify(nextSource)})`)
+  await waitUntil(() =>
+    evaluate('document.querySelector(".reading-main")?.innerText.includes("different condition")'),
+  )
+  hit()
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-translation")'))
+  hit(2)
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-example-ja")'))
+  assert.deepEqual(requests(), ['sentence', 'phrase', 'phrase'])
+  assert.equal((await get()).study.learningCount, 3)
+  await click(evaluate, '.inspector-footer .inspector-link')
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
+  assert.equal((await get()).study.learningCount, 2)
+
+  const { x, y, end } = await evaluate(`(() => {
+    const node = document.querySelector('.reading-main .sentence').firstChild
+    const range = document.createRange()
+    range.setStart(node, node.data.indexOf('different'))
+    range.setEnd(node, node.data.indexOf('.'))
+    const rect = range.getBoundingClientRect()
+    return { x: Math.round(rect.left), y: Math.round(rect.top + rect.height / 2), end: Math.round(rect.right) }
+  })()`)
+  win.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x, y })
+  for (const left of [x + 10, end]) {
+    win.webContents.sendInputEvent({ type: 'mouseMove', modifiers: ['leftButtonDown'], x: left, y })
+  }
+  win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: end, y })
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-error-box")'))
+  assert.equal(
+    await evaluate('document.querySelector(".active-phrase-mark")?.textContent'),
+    'different condition',
+  )
+  assert.equal((await get()).study.learningCount, 2)
+  await click(evaluate, '.inspector-error-box button')
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-example-ja")'))
+  assert.deepEqual(requests(), ['sentence', 'phrase', 'phrase', 'phrase', 'phrase'])
+  assert.equal((await get()).study.learningCount, 3)
+  await click(evaluate, '.inspector-footer .inspector-link')
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
+  assert.equal((await get()).study.learningCount, 2)
+  return generation
+}
 
 async function checkRequestBoundary(win, evaluate) {
   assert.deepEqual(await evaluate('Object.keys(window.yakusu).sort()'), [
@@ -568,48 +748,7 @@ app.once('browser-window-created', (_event, win) => {
       await evaluate('window.yakusu.copyTranslation("source")')
       assert.equal(clipboardWrites.at(-1), 'test')
 
-      await evaluate('window.yakusu.startReading("This has a subtle caveat.")')
-      await waitUntil(
-        async () =>
-          (await get()).translation.kind === 'done' && (await get()).translation.mode === 'read',
-      )
-      assert.equal(await evaluate('!!document.querySelector(".reading-layout")'), true)
-      assert.equal(
-        await evaluate(
-          'document.querySelector(".reading-layout")?.textContent.includes("確認しました")',
-        ),
-        false,
-      )
-      assert.equal(await evaluate('!!document.querySelector(".inspector-placeholder")'), true)
-      const readGeneration = (await get()).translation.generation
-      await evaluate(
-        `window.yakusu.explainSelection(${JSON.stringify({ generation: readGeneration, sentenceId: 's1', selection: 'subtle caveat' })})`,
-      )
-      await waitUntil(() =>
-        evaluate(
-          'document.querySelector(".inspector-panel")?.textContent.includes("文脈上の意味") && document.querySelector(".inspector-panel")?.textContent.includes("subtle caveat") && document.querySelector(".inspector-panel")?.textContent.includes("一見すると気づきにくい注意点") && document.querySelector(".inspector-panel")?.textContent.includes("have / carry a subtle caveat")',
-        ),
-      )
-      assert.equal(
-        await evaluate('document.querySelector(".active-phrase-mark")?.textContent'),
-        'subtle caveat',
-      )
-      assert.equal((await get()).study.learningCount, 1)
-      await evaluate('window.yakusu.selectInspection(null)')
-      await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
-      await evaluate(
-        'document.querySelector(".reading-main .sentence").dispatchEvent(new MouseEvent("mouseup",{button:0,bubbles:true})); true',
-      )
-      await waitUntil(() =>
-        evaluate(
-          'document.querySelector(".inspector-panel")?.textContent.includes("文の訳と重要表現") && document.querySelector(".inspector-panel")?.textContent.includes("確認しました") && document.querySelector(".inspector-vocab-item")?.textContent.includes("見落としやすい注意点")',
-        ),
-      )
-      await evaluate(
-        'document.querySelector(".reading-main .sentence").dispatchEvent(new MouseEvent("mouseup",{button:0,bubbles:true})); true',
-      )
-      await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
-
+      const readGeneration = await checkReading(win, evaluate, get)
       await evaluate('window.yakusu.startReading("Another subtle caveat appears here.")')
       await waitUntil(
         async () =>
@@ -738,7 +877,7 @@ app.once('browser-window-created', (_event, win) => {
 
       assert.deepEqual(unexpectedRequests, [])
       console.log(
-        'GUI smoke passed: shortcut recording, restoration and conflict warning, renderer, IPC validation and sender gating, fallback, sentence rows, links, EOF error, abort, generation, draft/caret, atomic settings save, login-item failure, light theme, hide, trace privacy',
+        'GUI smoke passed: shortcut recording, restoration and conflict warning, renderer, IPC validation and sender gating, fallback, sentence and phrase gestures, independent reading panes, links, EOF error, abort, generation, draft/caret, atomic settings save, login-item failure, light theme, hide, trace privacy',
       )
       console.log(`Mock provider POST requests: ${calls.length}. Real provider requests: 0.`)
       clearTimeout(timeout)

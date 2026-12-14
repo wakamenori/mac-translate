@@ -26,7 +26,7 @@ export const studyCaptureSchema = z.strictObject({
   sentenceTranslation: documentText,
   contextBefore: documentText,
   contextAfter: documentText,
-  meaning: z.string().min(1).max(2000),
+  meaning: documentText.min(1),
   canonical: z.string().min(1).max(400),
   category: studyCategorySchema,
   explanation: z.string().min(1).max(4000),
@@ -244,6 +244,7 @@ export function parseExplanation(
   raw: string,
   fallbackSelection: string,
   scope: 'sentence' | 'phrase' = 'phrase',
+  sentenceTranslation = '',
 ): ParsedExplanation | null {
   const trimmed = raw.trim()
   if (!trimmed || trimmed.startsWith(refusal)) return null
@@ -287,6 +288,7 @@ export function parseExplanation(
   }
 
   if (!sawTag) {
+    if (scope === 'sentence') return null
     const nonEmpty = trimmed
       .replace(/\r\n/g, '\n')
       .split('\n')
@@ -297,41 +299,48 @@ export function parseExplanation(
     const meaning = firstLine.slice(0, 2000)
     const canonical = (fallbackSelection.trim() || firstLine).slice(0, 400)
     const explanation = trimmed.slice(0, 4000)
-    const detail: ExplanationDetail =
-      scope === 'sentence'
-        ? { scope: 'sentence', vocab: [], syntaxNote: nonEmpty.slice(1).join('\n').trim() }
-        : {
-            scope: 'phrase',
-            pos: '語句・表現',
-            nuance: explanation,
-            pattern: '',
-            exampleEn: '',
-            exampleJa: '',
-          }
+    const detail: ExplanationDetail = {
+      scope: 'phrase',
+      pos: '語句・表現',
+      nuance: nonEmpty.slice(1).join('\n'),
+      pattern: '',
+      exampleEn: '',
+      exampleJa: '',
+    }
     return { meaning, canonical, category: 'vocabulary', explanation, detail }
   }
 
   const rawMeaning = fields.meaning?.trim() ?? ''
   const rawExplanation = fields.explanation?.trim() ?? ''
   const rawNuance = fields.nuance?.trim() ?? ''
-  const meaning = (
-    rawMeaning ||
-    rawNuance.split('\n')[0]?.trim() ||
-    rawExplanation.split('\n')[0]?.trim() ||
-    ''
-  ).slice(0, 2000)
+  const meaning =
+    scope === 'sentence'
+      ? limitDocument(sentenceTranslation.trim() || rawMeaning)
+      : (
+          rawMeaning ||
+          rawNuance.split('\n')[0]?.trim() ||
+          rawExplanation.split('\n')[0]?.trim() ||
+          ''
+        ).slice(0, 2000)
   if (!meaning || meaning.startsWith(refusal)) return null
   const category = normalizeCategory(fields.category)
 
   if (scope === 'sentence') {
-    const vocab = rawItems
-      .map(parseVocabItem)
-      .filter((item): item is SentenceVocabItem => item !== null)
-    const rawSyntax = fields.syntax?.trim() ?? ''
-    let syntaxNote = !rawSyntax || /^(?:none|なし|特になし|-)$/i.test(rawSyntax) ? '' : rawSyntax
-    if (!syntaxNote && fields.syntax === undefined && vocab.length === 0 && rawExplanation) {
-      syntaxNote = rawExplanation
+    const vocab: SentenceVocabItem[] = []
+    for (const rawItem of rawItems) {
+      const item = parseVocabItem(rawItem)
+      if (
+        !item ||
+        vocab.some(
+          (entry) => normalizeCanonicalKey(entry.term) === normalizeCanonicalKey(item.term),
+        )
+      )
+        continue
+      vocab.push(item)
+      if (vocab.length === 4) break
     }
+    const rawSyntax = fields.syntax?.trim() ?? ''
+    const syntaxNote = /^(?:none|なし|特になし|-)[.。]?$/i.test(rawSyntax) ? '' : rawSyntax
     const vocabSummary = vocab
       .map((item) =>
         item.note
@@ -339,10 +348,10 @@ export function parseExplanation(
           : `${item.term} (${item.meaning})`,
       )
       .join(' / ')
-    const synthesized =
-      [vocabSummary, syntaxNote ? `構文メモ: ${syntaxNote}` : ''].filter(Boolean).join('\n') ||
-      meaning
-    const explanation = synthesized.slice(0, 4000)
+    const explanation = [vocabSummary, syntaxNote && `構文メモ: ${syntaxNote}`]
+      .filter(Boolean)
+      .join('\n')
+      .slice(0, 4000)
     if (explanation.startsWith(refusal)) return null
     const canonical = (
       fields.canonical?.trim() ||

@@ -94,7 +94,7 @@ describe('parseExplanation', () => {
       detail: {
         scope: 'phrase',
         pos: '語句・表現',
-        nuance: '一時的な緩和策\n文脈では急場しのぎを指します。',
+        nuance: '文脈では急場しのぎを指します。',
         pattern: '',
         exampleEn: '',
         exampleJa: '',
@@ -183,6 +183,31 @@ describe('parseExplanation', () => {
       },
     })
   })
+
+  it('uses the existing translation and keeps distinct expressions in the original inflection', () => {
+    const parsed = parseExplanation(
+      [
+        '[canonical] cut corners',
+        '[category] idiom',
+        '[item] cutting corners | イディオム | 手を抜く | 必要な手順を省くこと。',
+        '[item] Cutting  corners | 重複 | 重複した意味 | 重複した解説',
+        '[syntax] 特になし。',
+      ].join('\n'),
+      'They are cutting corners.',
+      'sentence',
+      '彼らは手を抜いている。',
+    )
+    expect(parsed).toMatchObject({
+      meaning: '彼らは手を抜いている。',
+      canonical: 'cut corners',
+      detail: {
+        scope: 'sentence',
+        syntaxNote: '',
+        vocab: [{ term: 'cutting corners', meaning: '手を抜く' }],
+      },
+    })
+    expect(parseExplanation('<<refused>>', 'Test.', 'sentence', 'テスト。')).toBeNull()
+  })
 })
 
 describe('findRevisitMatches', () => {
@@ -251,7 +276,7 @@ it('can inspect a full-length sentence or a word surrounded by long sentences', 
   } as const
   const full = store.addCapture({
     ...explanation,
-    selection: request.selection,
+    selection: sentence,
     sentence,
     sentenceTranslation: translation,
     contextBefore: '',

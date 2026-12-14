@@ -1,41 +1,22 @@
 import type { Direction, Side } from './ipc-requests'
 import { parseOutput } from './parser'
 import { segmentDocument, type Line, type SourceDocument } from './segment'
-import type { ExplanationDetail, StudyCategory } from './study'
+import type { ParsedExplanation } from './study'
 
 export type Meta = { model: string; fallback: boolean }
 export type Failure = { message: string; action: 'retry' | 'settings' | 'usage' | 'none' }
 export type SessionMode = 'translate' | 'read'
 export type ExplanationScope = 'sentence' | 'phrase'
-export type ExplanationCard =
-  | {
-      id: string
-      sentenceId: string
-      selection: string
-      scope: ExplanationScope
-      status: 'loading'
-    }
-  | {
-      id: string
-      sentenceId: string
-      selection: string
-      scope: ExplanationScope
-      status: 'ready'
-      studyItemId: string
-      meaning: string
-      canonical: string
-      category: StudyCategory
-      explanation: string
-      detail: ExplanationDetail
-    }
-  | {
-      id: string
-      sentenceId: string
-      selection: string
-      scope: ExplanationScope
-      status: 'error'
-      message: string
-    }
+export type ExplanationCard = {
+  id: string
+  sentenceId: string
+  selection: string
+  scope: ExplanationScope
+} & (
+  | { status: 'loading'; partial?: ParsedExplanation }
+  | ({ status: 'ready'; studyItemId: string } & ParsedExplanation)
+  | { status: 'error'; message: string }
+)
 
 type StartInput = { mode?: SessionMode; source: string; direction: Direction; truncated: boolean }
 type Base = { generation: number }
@@ -80,6 +61,7 @@ export type ReadingAction =
   | { kind: 'mode'; mode: SessionMode }
   | { kind: 'inspect-select'; id: string | null }
   | { kind: 'explain-start'; card: Extract<ExplanationCard, { status: 'loading' }> }
+  | { kind: 'explain-progress'; id: string; partial: ParsedExplanation }
   | { kind: 'explain-done'; id: string; card: Extract<ExplanationCard, { status: 'ready' }> }
   | { kind: 'explain-error'; id: string; message: string }
   | { kind: 'explain-remove'; studyItemId?: string; cardId?: string }
@@ -141,21 +123,11 @@ function reduceReadingState<T extends InputStage>(state: T, event: ReadingAction
     }
     case 'explain-start': {
       const lower = event.card.selection.toLowerCase()
-      const existing = state.explanations.find(
-        (card) =>
-          card.status !== 'error' &&
-          card.sentenceId === event.card.sentenceId &&
-          card.selection.toLowerCase() === lower,
-      )
-      if (existing) {
-        return state.activeInspectionId === existing.id
-          ? state
-          : { ...state, activeInspectionId: existing.id }
-      }
       const filtered = state.explanations.filter(
         (card) =>
           !(
             card.status === 'error' &&
+            card.scope === event.card.scope &&
             card.sentenceId === event.card.sentenceId &&
             card.selection.toLowerCase() === lower
           ),
@@ -166,12 +138,16 @@ function reduceReadingState<T extends InputStage>(state: T, event: ReadingAction
         explanations: [...filtered, event.card],
       }
     }
+    case 'explain-progress':
     case 'explain-done': {
       const index = state.explanations.findIndex(
         (card) => card.id === event.id && card.status === 'loading',
       )
-      if (index < 0) return state
-      return { ...state, explanations: state.explanations.with(index, event.card) }
+      const current = state.explanations[index]
+      if (current?.status !== 'loading') return state
+      const card =
+        event.kind === 'explain-done' ? event.card : { ...current, partial: event.partial }
+      return { ...state, explanations: state.explanations.with(index, card) }
     }
     case 'explain-error': {
       const index = state.explanations.findIndex(
@@ -216,6 +192,7 @@ function isReadingAction(event: SessionAction): event is Base & ReadingAction {
     event.kind === 'mode' ||
     event.kind === 'inspect-select' ||
     event.kind === 'explain-start' ||
+    event.kind === 'explain-progress' ||
     event.kind === 'explain-done' ||
     event.kind === 'explain-error' ||
     event.kind === 'explain-remove'

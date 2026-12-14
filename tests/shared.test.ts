@@ -280,6 +280,7 @@ it('validates copy side and reading mode IPC requests', () => {
 
 it('builds distinct rich explanation prompts for phrase selections and full sentences', () => {
   const phrase = buildExplainPrompt({
+    scope: 'phrase',
     direction: { source: 'en', target: 'ja' },
     selection: 'at the expense of',
     sentence: 'Speed came at the expense of clarity.',
@@ -296,6 +297,7 @@ it('builds distinct rich explanation prompts for phrase selections and full sent
   expect(phrase.input).toContain('Context before:\nWe shipped early.')
 
   const full = buildExplainPrompt({
+    scope: 'sentence',
     direction: { source: 'en', target: 'ja' },
     selection: 'Speed came at the expense of clarity.',
     sentence: 'Speed came at the expense of clarity.',

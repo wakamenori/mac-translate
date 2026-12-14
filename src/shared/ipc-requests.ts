@@ -29,7 +29,7 @@ const catalog = {
   [channels.explain]: z.strictObject({
     generation,
     sentenceId,
-    selection: studySelectionSchema,
+    selection: studySelectionSchema.optional(),
   }),
   [channels.removeStudy]: z.strictObject({
     itemId: studyItemIdSchema,

@@ -76,6 +76,21 @@ it('keeps the completed translation, which can no longer be aborted', () => {
   expect(state.display()).toBe(done)
 })
 
+it('separates a one-word sentence from a lookup of that word and ignores a partial reference', () => {
+  const state = new TranslationState(() => {})
+  const request = state.begin({ ...input, mode: 'read', source: 'Nevertheless' })
+  state.update(request, { kind: 'text', text: '[s1] それで' })
+  const sentence = state.beginExplain(request.id, 's1')
+  expect(sentence).toMatchObject({ scope: 'sentence', sentenceTranslation: '' })
+  state.update(request, { kind: 'text', text: 'も' })
+  state.update(request, { kind: 'done' })
+  const word = state.beginExplain(request.id, 's1', 'Nevertheless')
+  expect(word).toMatchObject({ scope: 'phrase', sentenceTranslation: 'それでも' })
+  expect(state.display()).toMatchObject({ activeInspectionId: word?.cardId })
+  expect(state.beginExplain(request.id, 's1')).toBeUndefined()
+  expect(state.display()).toMatchObject({ activeInspectionId: sentence?.cardId })
+})
+
 it('manages reading mode, single-slot active inspection, deduplication, removal, and abort while done', () => {
   const state = new TranslationState(() => {})
   const capture = state.begin({ kind: 'capture', mode: 'read' })
@@ -155,7 +170,7 @@ it('manages reading mode, single-slot active inspection, deduplication, removal,
   state.removeExplanation({ studyItemId })
   expect(state.display()).toMatchObject({ activeInspectionId: null, explanations: [] })
 
-  const pendingExplain = state.beginExplain(capture.id, 's1', 'First sentence.')
+  const pendingExplain = state.beginExplain(capture.id, 's1')
   if (!pendingExplain) throw new Error('Expected second explain job')
   expect(pendingExplain.scope).toBe('sentence')
   expect(state.display()).toMatchObject({ activeInspectionId: pendingExplain.cardId })

@@ -13,7 +13,7 @@ import {
   type SessionUpdate,
   type TranslationDisplay,
 } from '../shared/session'
-import type { ExplanationDetail, StudyCategory } from '../shared/study'
+import type { ParsedExplanation } from '../shared/study'
 import type { AppEvent } from '../shared/ipc'
 
 export type TranslationRequest = { id: number; signal: AbortSignal }
@@ -90,21 +90,23 @@ export class TranslationState {
   beginExplain(
     generation: number,
     sentenceId: string,
-    selection: string,
+    selection?: string,
   ): ExplainRequest | undefined {
     const state = this.state
     if (generation !== state.generation || !('document' in state)) return undefined
-    const trimmed = selection.trim()
-    if (!trimmed) return undefined
     const lines = 'lines' in state ? state.lines : readDocument(state, false).lines
     const sentences = lines.flatMap((line) => line.sentences)
     const index = sentences.findIndex((s) => s.id === sentenceId)
     const current = sentences[index]
     if (!current || !current.source.trim()) return undefined
+    const scope: ExplanationScope = selection === undefined ? 'sentence' : 'phrase'
+    const trimmed = (selection ?? current.source).trim()
+    if (!trimmed) return undefined
     const lower = trimmed.toLowerCase()
     const existing = state.explanations.find(
       (card) =>
         card.status !== 'error' &&
+        card.scope === scope &&
         card.sentenceId === sentenceId &&
         card.selection.toLowerCase() === lower,
     )
@@ -112,7 +114,6 @@ export class TranslationState {
       this.selectInspection(generation, existing.id)
       return undefined
     }
-    const scope: ExplanationScope = trimmed === current.source.trim() ? 'sentence' : 'phrase'
     const cardId = `e${++this.explainCount}`
     this.apply({
       kind: 'explain-start',
@@ -126,7 +127,8 @@ export class TranslationState {
       signal: this.explainController.signal,
       selection: trimmed,
       sentence: current.source,
-      sentenceTranslation: current.target,
+      sentenceTranslation:
+        state.kind === 'done' || sentences[index + 1]?.target ? current.target : '',
       before: sentences.slice(Math.max(0, index - 2), index).map((s) => s.source),
       after: sentences.slice(index + 1, index + 3).map((s) => s.source),
       direction: state.direction,
@@ -146,15 +148,10 @@ export class TranslationState {
 
   completeExplain(
     request: { id: number; cardId: string; scope: ExplanationScope; signal: AbortSignal },
-    result: {
+    result: ParsedExplanation & {
       sentenceId: string
       selection: string
       studyItemId: string
-      meaning: string
-      canonical: string
-      category: StudyCategory
-      explanation: string
-      detail: ExplanationDetail
     },
   ) {
     if (request.id !== this.state.generation || request.signal.aborted) return false

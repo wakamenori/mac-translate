@@ -471,18 +471,29 @@ async function explainSelection(request: IPCRequest<typeof channels.explain>) {
         mark: () => {},
         text: (chunk) => {
           raw += chunk
+          if (!chunk.includes('\n')) return
+          const lines = raw.slice(0, raw.lastIndexOf('\n'))
+          const partial = parseExplanation(lines, job.selection, job.scope, job.sentenceTranslation)
+          if (partial) {
+            translation.update(job, { kind: 'explain-progress', id: job.cardId, partial })
+          }
         },
       },
     })
     if (job.id !== translation.session.generation || job.signal.aborted) return
-    const parsed = parseExplanation(raw, job.selection, job.scope)
-    if (!parsed) throw new ProviderError('refused')
     const latestTranslation =
-      translation.sentenceTranslation(job.id, request.sentenceId) || job.sentenceTranslation
+      job.sentenceTranslation ||
+      (translation.session.kind === 'done'
+        ? translation.sentenceTranslation(job.id, request.sentenceId)
+        : '')
+    const parsed = parseExplanation(raw, job.selection, job.scope, latestTranslation)
+    if (!parsed || (parsed.detail.scope === 'sentence' && !parsed.detail.vocab.length))
+      throw new ProviderError('refused')
     const saved = studyStore.addCapture({
       selection: job.selection,
       sentence: job.sentence,
-      sentenceTranslation: limitDocument(latestTranslation),
+      sentenceTranslation:
+        job.scope === 'sentence' ? parsed.meaning : limitDocument(latestTranslation),
       contextBefore: job.before.join(' '),
       contextAfter: job.after.join(' '),
       meaning: parsed.meaning,
@@ -490,13 +501,13 @@ async function explainSelection(request: IPCRequest<typeof channels.explain>) {
       category: parsed.category,
       explanation: parsed.explanation,
     })
-    emit({ kind: 'study', study: studyStore.summary() })
     translation.completeExplain(job, {
       sentenceId: request.sentenceId,
       selection: job.selection,
       studyItemId: saved.id,
       ...parsed,
     })
+    emit({ kind: 'study', study: studyStore.summary() })
   } catch (error) {
     if (job.id !== translation.session.generation || job.signal.aborted) return
     const code = failureCode(error)

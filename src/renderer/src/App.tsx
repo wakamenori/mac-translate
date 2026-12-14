@@ -67,6 +67,18 @@ function needsSetup({ settings, keys }: AppSettings) {
   return settings.translation.kind === 'api' && !keys.openai && !keys.groq
 }
 
+function sourceViewport(canvas: HTMLElement) {
+  const reader = canvas.querySelector<HTMLElement>('.reading-main')
+  const viewport = reader ?? canvas
+  const top =
+    reader?.querySelector('.reading-head')?.getBoundingClientRect().bottom ??
+    canvas.getBoundingClientRect().top
+  const sentences = canvas.querySelectorAll<HTMLElement>(
+    '.reading-main .sentence, .pair-cell.source .sentence',
+  )
+  return { viewport, top, sentences }
+}
+
 export function App() {
   const [session, setSession] = useState(initialDisplay)
   const [settings, setSettings] = useAtom(settingsAtom)
@@ -76,6 +88,13 @@ export function App() {
   const [visible, setVisible] = useState(!document.hidden)
   const [connectionError, setConnectionError] = useState('')
   const draftInput = useRef<HTMLTextAreaElement>(null)
+  const canvas = useRef<HTMLElement>(null)
+  const readingPosition = useRef<{
+    generation: number
+    sentenceId: string
+    offset: number
+    height: number
+  } | null>(null)
   const latest = useRef(initialDisplay)
   const published = useRef(initialDisplay)
   const lastEscape = useRef<{ generation: number; time: number } | null>(null)
@@ -217,9 +236,44 @@ export function App() {
       .abortTranslation(generation)
       .catch(() => setConnectionError('翻訳を中断できませんでした'))
   }
+  const mode = 'source' in session ? session.mode : null
+  const copyLabel = mode === 'read' ? '全文訳をコピー' : '訳文をコピー'
+  useLayoutEffect(() => {
+    if (!canvas.current || !mode) return
+    const { viewport, top, sentences } = sourceViewport(canvas.current)
+    const position = readingPosition.current
+    readingPosition.current = null
+    const anchor =
+      position?.generation === session.generation &&
+      Array.from(sentences).find((node) => node.dataset.sentenceId === position.sentenceId)
+    if (!anchor) {
+      viewport.scrollTop = 0
+      return
+    }
+    const rect = anchor.getBoundingClientRect()
+    const offset =
+      position.offset < 0 ? (position.offset * rect.height) / position.height : position.offset
+    viewport.scrollTop += rect.top - top - offset
+  }, [mode, session.generation])
   const toggleMode = () => {
     const current = latest.current
     if (!('source' in current)) return
+    if (canvas.current) {
+      const { viewport, top, sentences } = sourceViewport(canvas.current)
+      const anchor =
+        viewport.scrollTop > 0 &&
+        Array.from(sentences).find((node) => node.getBoundingClientRect().bottom > top)
+      readingPosition.current = null
+      if (anchor && anchor.dataset.sentenceId) {
+        const rect = anchor.getBoundingClientRect()
+        readingPosition.current = {
+          generation: current.generation,
+          sentenceId: anchor.dataset.sentenceId,
+          offset: rect.top - top,
+          height: rect.height,
+        }
+      }
+    }
     const mode = current.mode === 'read' ? 'translate' : 'read'
     void window.yakusu
       .setTranslationMode({ generation: current.generation, mode })
@@ -388,13 +442,13 @@ export function App() {
           )}
           <button
             className="header-btn"
-            title="訳文をコピー ⌘C"
-            aria-label="訳文をコピー"
+            title={`${copyLabel} ⌘C`}
+            aria-label={copyLabel}
             disabled={!targetText}
             onClick={() => copy()}
           >
             <Icon name="copy" size={14} />
-            <span>コピー</span>
+            <span>{mode === 'read' ? copyLabel : 'コピー'}</span>
             <kbd className="kbd">⌘C</kbd>
           </button>
           <button
@@ -422,7 +476,13 @@ export function App() {
         </button>
       )}
 
-      <main className="canvas" aria-label="翻訳の結果" aria-busy={busy} inert={settingsOpen}>
+      <main
+        ref={canvas}
+        className="canvas"
+        aria-label="翻訳の結果"
+        aria-busy={busy}
+        inert={settingsOpen}
+      >
         {connectionError && (
           <p role="alert" className="error-card">
             {connectionError}
@@ -499,6 +559,8 @@ export function App() {
             </span>
           ) : session.kind === 'aborted' || session.kind === 'capture-aborted' ? (
             <span className="footer-status">中断しました</span>
+          ) : session.kind === 'done' && mode === 'read' && targetText ? (
+            <span className="footer-status">全文訳の準備ができました</span>
           ) : session.kind === 'done' && targetText ? (
             <button className="footer-copy-btn" onClick={() => copy()}>
               <span>コピー</span>
@@ -520,7 +582,7 @@ export function App() {
             <span className="footer-hint">
               {'source' in session
                 ? session.mode === 'read'
-                  ? '文を1クリックまたは語句を選択して解説 · ⌘L で全文訳を表示'
+                  ? '文をクリック · 単語をダブルクリック · 語句をドラッグで選択'
                   : '選択なしで ⌘C で訳文をコピー · ⌘L でリーディング'
                 : `入力して ${sendShortcutLabel} で翻訳`}
             </span>
