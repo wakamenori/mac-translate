@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { emptyOutput, parseOutput } from '../src/shared/parser'
 import { segmentDocument, taggedInput } from '../src/shared/segment'
 import { parseSSE, type SSEState } from '../src/shared/sse'
-import { buildPrompt, buildSentencePrompt, directionFromText } from '../src/shared/prompts'
+import { buildPrompt, directionFromText } from '../src/shared/prompts'
 import { channels } from '../src/shared/ipc'
 import { requestSchemas } from '../src/shared/ipc-requests'
 import { defaultSettings } from '../src/shared/settings'
@@ -248,34 +248,7 @@ it('aborts capture before text is available and drops its delayed response', () 
   expect(sessionReducer(next, input)).toEqual(next)
 })
 
-it('accepts edits and deletions addressed by generation, sentence, and side', () => {
-  const schema = requestSchemas[channels.sentence]
-  const request = { generation: 1, sentenceId: 's2', side: 'source', text: 'hello' }
-  expect(schema.parse(request)).toEqual(request)
-  expect(schema.parse({ ...request, sentenceId: 'all', side: 'target', text: '' }).text).toBe('')
-  for (const invalid of [
-    { generation: -1 },
-    { sentenceId: 's0' },
-    { side: 'fr' },
-    { before: [] },
-  ]) {
-    expect(schema.safeParse({ ...request, ...invalid }).success).toBe(false)
-  }
+it('validates copy side requests', () => {
   expect(requestSchemas[channels.copy].parse('target')).toBe('target')
   expect(requestSchemas[channels.copy].safeParse('text from the renderer').success).toBe(false)
-})
-
-describe('sentence retranslation prompt', () => {
-  it('names the direction and lists neighbouring pairs before the sentence', () => {
-    const prompt = buildSentencePrompt({
-      direction: { source: 'ja', target: 'en' },
-      text: '金曜の朝までに送りたい。',
-      before: [{ source: '下書きを見てほしい。', target: 'Please look at the draft.' }],
-      after: [],
-    })
-    expect(prompt.system).toContain('from ja into en')
-    expect(prompt.input).toBe(
-      'Before:\n下書きを見てほしい。\n=> Please look at the draft.\n\nTranslate:\n金曜の朝までに送りたい。',
-    )
-  })
 })

@@ -32,8 +32,6 @@ export const channels = {
   display: 'translation:display',
   abort: 'translation:abort',
   copy: 'translation:copy',
-  sentence: 'translation:sentence',
-  undo: 'translation:undo',
   permissions: 'permissions:open',
   link: 'link:open',
   selection: 'selection:reply',
@@ -49,7 +47,6 @@ type Replies = {
   [channels.forget]: ChatGPTResult<boolean>
   [channels.models]: ChatGPTResult<ChatGPTModel[]>
   [channels.display]: TranslationDisplay
-  [channels.sentence]: 'restore-draft' | void
 }
 export type RequestChannel = Exclude<
   (typeof channels)[keyof typeof channels],
@@ -83,8 +80,6 @@ export type Bridge = {
   getTranslationDisplay: BridgeMethod<typeof channels.display>
   abortTranslation: BridgeMethod<typeof channels.abort>
   copyTranslation: BridgeMethod<typeof channels.copy>
-  translateSentence: BridgeMethod<typeof channels.sentence>
-  undoSentence: BridgeMethod<typeof channels.undo>
   openPermissions: BridgeMethod<typeof channels.permissions>
   openLink: BridgeMethod<typeof channels.link>
   replySelection: BridgeMethod<typeof channels.selection>

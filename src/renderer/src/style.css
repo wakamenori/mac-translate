@@ -401,113 +401,13 @@ a:hover {
   border-radius: 3px;
   box-decoration-break: clone;
   outline: none;
-  cursor: text;
   transition:
     background 0.15s,
     opacity 0.2s;
 }
 
-.sentence:not([tabindex], [contenteditable]) {
-  cursor: default;
-}
-
 .sentence[data-hover] {
   background: color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-.sentence[data-state='dirty'] {
-  text-decoration: underline wavy var(--accent);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 4px;
-}
-
-.sentence[data-state='writing'] {
-  background: var(--accent-soft);
-}
-
-.sentence[contenteditable] {
-  caret-color: var(--accent);
-  box-shadow: 0 1px 0 var(--accent);
-}
-
-.sentence[data-state='stale'] {
-  opacity: 0.38;
-}
-
-.sentence[data-state='writing']:empty::before {
-  content: '…';
-  color: var(--muted);
-}
-
-.sentence[data-state='fresh'] {
-  animation: retranslated 1.6s ease-out;
-}
-
-@keyframes retranslated {
-  from {
-    background: var(--accent-soft);
-  }
-}
-
-.reflect-btn {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  width: fit-content;
-  margin-top: 6px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
-  background: var(--elevated);
-  color: var(--accent);
-  font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', sans-serif;
-  font-size: 11px;
-  line-height: 1.6;
-  white-space: nowrap;
-}
-
-.pair-cell:first-child .reflect-btn {
-  margin-left: auto;
-}
-
-.reflect-btn .kbd {
-  border-color: var(--accent-soft);
-  color: var(--accent);
-}
-
-.pair-cell:first-child .undo-btn {
-  right: -22px;
-  transform: translateX(50%);
-}
-
-.pair-cell:last-child .undo-btn {
-  left: -22px;
-  transform: translateX(-50%);
-}
-
-.undo-btn {
-  position: absolute;
-  top: 4px;
-  z-index: 1;
-  font-size: 11px;
-  line-height: 1.6;
-  padding: 1px 5px;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-}
-
-.undo-btn:hover {
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.cell-error {
-  margin: 4px 0 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Hiragino Sans', sans-serif;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--error-text);
 }
 
 .draft-input {

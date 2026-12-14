@@ -25,8 +25,6 @@ const bridge: Bridge = {
   getTranslationDisplay: requestMethod(channels.display),
   abortTranslation: requestMethod(channels.abort),
   copyTranslation: requestMethod(channels.copy),
-  translateSentence: requestMethod(channels.sentence),
-  undoSentence: requestMethod(channels.undo),
   openPermissions: requestMethod(channels.permissions),
   openLink: requestMethod(channels.link),
   replySelection: requestMethod(channels.selection),

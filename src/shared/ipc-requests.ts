@@ -5,7 +5,6 @@ import { accountIdSchema, settingsUpdateSchema } from './settings-schema'
 const translationText = z.string().max(1000000)
 const generation = z.int().nonnegative()
 const side = z.enum(['source', 'target'])
-const sentenceAddress = { generation, sentenceId: z.string().regex(/^(?:all|s[1-9]\d*)$/) }
 
 const catalog = {
   [channels.get]: z.undefined(),
@@ -20,12 +19,6 @@ const catalog = {
   [channels.display]: z.undefined(),
   [channels.abort]: generation,
   [channels.copy]: side,
-  [channels.sentence]: z.strictObject({
-    ...sentenceAddress,
-    side,
-    text: translationText,
-  }),
-  [channels.undo]: z.strictObject(sentenceAddress),
   [channels.permissions]: z.undefined(),
   [channels.link]: z.url().regex(/^https?:\/\//i),
   [channels.selection]: z.strictObject({ id: z.int().positive(), text: translationText }),

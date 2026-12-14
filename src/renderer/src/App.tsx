@@ -373,13 +373,7 @@ export function App() {
               <p className="notice">10,000字を超えたため、先頭の部分を翻訳しています</p>
             )}
 
-            <BilingualEditor
-              session={session}
-              busy={busy}
-              sendKey={settings.sendKey}
-              onCopy={copy}
-              onConnectionError={() => setConnectionError('送信できませんでした')}
-            />
+            <BilingualEditor session={session} busy={busy} onCopy={copy} />
 
             {session.kind === 'error' && (
               <div role="alert" className="error-card">
@@ -436,7 +430,7 @@ export function App() {
           ) : (
             <span className="footer-hint">
               {'source' in session
-                ? `文を直して ${sendShortcutLabel} で反対側に反映 · Esc で取り消し`
+                ? '選択なしで ⌘C で訳文をコピー'
                 : `入力して ${sendShortcutLabel} で翻訳`}
             </span>
           )}

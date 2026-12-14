@@ -206,20 +206,10 @@ module.exports = async function checkChatGPT({ evaluate, waitUntil, profile, qui
     assert.equal(submissions[0].body.model, 'first')
     assert.equal(submissions[0].body.store, false)
     assert.equal(submissions[0].body.stream, true)
-    await evaluate(
-      'window.yakusu.translateSentence(' +
-        JSON.stringify({
-          generation: snapshot.translation.generation,
-          sentenceId: 's1',
-          side: 'source',
-          text: 'Updated',
-        }) +
-        ')',
-    )
-    assert.equal((await get()).translation.columns.target, '修正した訳')
-    assert.match(submissions[1].body.input[0].content, /Translate:\nUpdated/)
     await waitUntil(() =>
-      evaluate('document.querySelector(".pair-cell.source .sentence")?.textContent === "Updated"'),
+      evaluate(
+        'document.querySelector(".pair-cell.source .sentence")?.textContent === "Plan text"',
+      ),
     )
     await evaluate(`{
       const range = document.createRange()
@@ -236,15 +226,15 @@ module.exports = async function checkChatGPT({ evaluate, waitUntil, profile, qui
       win.isFocused = isFocused
     }
     await waitUntil(
-      async () => submissions.length === 3 && (await get()).translation.kind === 'done',
+      async () => submissions.length === 2 && (await get()).translation.kind === 'done',
     )
-    assert.equal(submissions[2].body.input[0].content, '[s1] Updated')
+    assert.equal(submissions[1].body.input[0].content, '[s1] Plan text')
     limit = true
     await evaluate('window.yakusu.startTranslation("Limit")')
     await click('.error-card .error-action-btn')
     await waitUntil(() => external.includes(usage))
     assert.equal((await get()).translation.action, 'usage')
-    assert.equal(submissions.length, 4)
+    assert.equal(submissions.length, 3)
     const appLog = join(profile, 'app.log')
     await waitUntil(() => {
       if (!existsSync(appLog)) return false
@@ -285,7 +275,7 @@ module.exports = async function checkChatGPT({ evaluate, waitUntil, profile, qui
     await evaluate('window.yakusu.startTranslation("After sign-out")')
     await waitUntil(async () => (await get()).translation.action === 'settings')
     assert.equal((await get()).settings.translation.kind, 'chatgpt')
-    assert.equal(submissions.length, 4)
+    assert.equal(submissions.length, 3)
     assert.equal(await evaluate('!!document.querySelector(".plan-usage")'), false)
     assert.deepEqual(other, [])
     authorization = null

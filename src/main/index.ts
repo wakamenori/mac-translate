@@ -22,7 +22,7 @@ import { SettingsStore } from './settings'
 import { ProviderError, ProviderService, type Fetcher, type TranslationInput } from './provider'
 import { ChatGPTAuth, ChatGPTAuthError } from './chatgpt-auth'
 import { ChatGPTProvider, ChatGPTResponseError } from './chatgpt-provider'
-import { buildPrompt, buildSentencePrompt, directionFromText } from '../shared/prompts'
+import { buildPrompt, directionFromText } from '../shared/prompts'
 import { taggedInput } from '../shared/segment'
 import type { Failure, SessionStart } from '../shared/session'
 import { TranslationState, type TranslationRequest } from './translation-state'
@@ -435,45 +435,6 @@ async function copyText(side: Side = 'target') {
   await clipboard.writeText(text)
   emit({ kind: 'copied' })
 }
-async function translateSentence(
-  request: IPCRequest<typeof channels.sentence>,
-): Promise<IPCResponse<typeof channels.sentence>> {
-  const edit = translation.edit(request)
-  if (!edit) return
-  const { sentenceId } = request
-  const prompt = buildSentencePrompt(edit)
-  try {
-    await requestTranslation({
-      input: prompt.input,
-      system: prompt.system,
-      signal: edit.signal,
-      hooks: {
-        meta: () => {},
-        mark: () => {},
-        text: (text) => translation.update(edit, { kind: 'sentence-text', sentenceId, text }),
-      },
-    })
-  } catch (error) {
-    if (!translation.isCurrent(edit))
-      return translation.restoresCancelledDraft(edit) ? 'restore-draft' : undefined
-    const code = failureCode(error)
-    log('sentence-' + code)
-    translation.update(edit, {
-      kind: 'edit-error',
-      sentenceId,
-      message: code === 'refused' ? 'この文は翻訳できませんでした' : failures[code].message,
-    })
-    return 'restore-draft'
-  }
-  if (!translation.isCurrent(edit))
-    return translation.restoresCancelledDraft(edit) ? 'restore-draft' : undefined
-  translation.update(edit, {
-    kind: 'apply',
-    sentenceId,
-    refusedMessage: 'この文は翻訳できませんでした',
-  })
-  if (translation.editFailed(sentenceId)) return 'restore-draft'
-}
 function syncLoginItem() {
   const options = { args: ['--autostart'] }
   const openAtLogin = store.get().launchAtLogin
@@ -563,8 +524,6 @@ function setupIPC() {
   handleRequest(channels.display, () => translation.display())
   handleRequest(channels.abort, (generation) => abort(generation))
   handleRequest(channels.copy, (side) => copyText(side))
-  handleRequest(channels.sentence, (request) => translateSentence(request))
-  handleRequest(channels.undo, (request) => translation.undo(request))
   handleRequest(channels.permissions, () =>
     shell.openExternal(
       'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
