@@ -22,6 +22,10 @@ const externalURLs = []
 shell.openExternal = async (url) => {
   externalURLs.push(url)
 }
+const revealedFiles = []
+shell.showItemInFolder = (file) => {
+  revealedFiles.push(file)
+}
 const fs = require('node:fs')
 const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = fs
 const { tmpdir } = require('node:os')
@@ -31,6 +35,7 @@ const root = resolve(__dirname, '..')
 const profile = mkdtempSync(join(tmpdir(), 'yakusu-smoke-'))
 const snapshotPath = join(profile, 'settings.snapshot.json')
 const quickShortcut = 'Command+Alt+Shift+F9'
+const readShortcut = 'Command+Alt+Shift+F8'
 const openShortcut = 'Command+Alt+Shift+F10'
 const rawPreload = join(profile, 'ipc-smoke-preload.cjs')
 writeFileSync(
@@ -71,6 +76,7 @@ if (keyless) {
   process.env.OPENAI_API_KEY = 'smoke-fake-openai'
 }
 process.env.YAKUSU_SHORTCUT = quickShortcut
+process.env.YAKUSU_READ_SHORTCUT = readShortcut
 process.env.YAKUSU_TRACE = keyless ? '0' : '1'
 delete process.env.ELECTRON_RENDERER_URL
 const registeredShortcuts = new Map()
@@ -118,6 +124,9 @@ require('node:child_process').spawn = (file) => {
 }
 let failOpenAI = true
 let finishSlowResponse
+let finishSentence
+let finishPhrase
+let interruptDrag = true
 const output = '[s1] 確認しました https://example.com/test'
 const data = (text) => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`
 const fakeFetch = async (url, init) => {
@@ -129,10 +138,58 @@ const fakeFetch = async (url, init) => {
   )
   assert.equal(init.method, 'POST')
   const body = JSON.parse(init.body)
-  const sentence = /(?:^|\n)Translate:\n([\s\S]*)$/.exec(body.messages[1].content)
-  if (sentence) {
-    calls.push({ url, stream: body.stream })
-    return new Response(data('編集訳 ' + sentence[1]) + 'data: [DONE]\n\n')
+  if (body.messages[0].content.includes('[canonical]')) {
+    const system = body.messages[0].content
+    const sentence = system.includes('[item]')
+    const reference = body.messages[1].content.includes('Reference sentence translation:')
+    if (sentence) assert.equal(system.includes('[meaning]'), !reference)
+    calls.push({ url, stream: body.stream, explanation: sentence ? 'sentence' : 'phrase' })
+    const explainOutput = sentence
+      ? [
+          ...(reference ? [] : ['[meaning] これには見落としやすい注意点がある。']),
+          '[canonical] subtle caveat',
+          '[category] idiom',
+          '[item] subtle caveat | 名詞句 | 見落としやすい注意点 | 表面上は目立たない留保条件を指します。',
+          '[item] comes with | 句動詞 | 〜を伴う | ここでは条件が付くことを表します。',
+          '[syntax] この文では、注意点が何に付随するかに注目します。',
+        ].join('\n')
+      : [
+          '[meaning] 文脈上の意味',
+          '[canonical] subtle caveat',
+          '[category] idiom',
+          '[pos] 名詞句・表現',
+          '[nuance] 一見すると気づきにくい注意点を表す表現です。',
+          '[pattern] have / carry a subtle caveat',
+          '[example_en] The benchmark comes with a subtle caveat.',
+          '[example_ja] そのベンチマークには見落としやすい注意点がある。',
+        ].join('\n')
+    if (sentence && body.messages[1].content.includes('Long context')) {
+      const split = explainOutput.indexOf('[item] comes with')
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            const encoder = new TextEncoder()
+            controller.enqueue(encoder.encode(data(explainOutput.slice(0, split))))
+            finishSentence = () => {
+              controller.enqueue(
+                encoder.encode(data(explainOutput.slice(split)) + 'data: [DONE]\n\n'),
+              )
+              controller.close()
+            }
+          },
+        }),
+      )
+    }
+    if (body.messages[1].content.endsWith('Selected part:\nsubtle caveat')) {
+      return new Promise((resolve) => {
+        finishPhrase = () => resolve(new Response(data(explainOutput) + 'data: [DONE]\n\n'))
+      })
+    }
+    if (interruptDrag && body.messages[1].content.endsWith('Selected part:\ndifferent condition')) {
+      interruptDrag = false
+      return new Response(data('[meaning] 途中の解説\n'))
+    }
+    return new Response(data(explainOutput) + 'data: [DONE]\n\n')
   }
   const tagged = body.messages[1].content
   assert.match(tagged, /^\[s1\] /)
@@ -178,26 +235,179 @@ const closeSettings = (evaluate) => click(evaluate, 'button[aria-label=設定を
 const saveSettings = (evaluate, settings) =>
   evaluate(`window.yakusu.saveSettings(${JSON.stringify({ settings, keys: {} })})`)
 
+async function checkReading(win, evaluate, get) {
+  const source = 'This comes with a subtle caveat.\n\n' + 'Long context '.repeat(350) + 'applies.'
+  await evaluate(`window.yakusu.startReading(${JSON.stringify(source)})`)
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
+  await waitUntil(async () => (await get()).translation.kind === 'done')
+  const generation = (await get()).translation.generation
+  assert.equal(await evaluate('document.body.innerText.includes("確認しました")'), false)
+
+  const layout = () =>
+    evaluate(`(() => {
+    const paragraph = document.querySelectorAll('.reading-para')[1]
+    const main = document.querySelector('.reading-main')
+    const canvas = document.querySelector('.canvas')
+    return [paragraph.offsetTop, main.scrollHeight, canvas.scrollHeight, canvas.clientHeight]
+  })()`)
+  const before = await layout()
+  assert.equal(before[2], before[3])
+  const point = await evaluate(`(() => {
+    const node = document.querySelector('.reading-main .sentence').firstChild
+    const range = document.createRange()
+    const start = node.data.indexOf('subtle')
+    range.setStart(node, start)
+    range.setEnd(node, start + 6)
+    const rect = range.getBoundingClientRect()
+    return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
+  })()`)
+  const hit = (clickCount = 1) => {
+    for (const type of ['mouseDown', 'mouseUp']) {
+      win.webContents.sendInputEvent({ ...point, type, button: 'left', clickCount })
+    }
+  }
+  const requests = () => calls.flatMap((call) => call.explanation ?? [])
+  hit()
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-vocab-item")'))
+  assert.deepEqual(requests(), ['sentence'])
+  assert.equal(await evaluate('document.querySelectorAll(".vocab-term").length'), 1)
+  assert.equal((await get()).study.learningCount, 0)
+  finishSentence()
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-footer")'))
+  assert.deepEqual(await layout(), before)
+  assert.deepEqual(
+    await evaluate(
+      `[...document.querySelectorAll('.inspector-translation')].map(el => el.innerText)`,
+    ),
+    ['確認しました https://example.com/test'],
+  )
+  assert.equal(await evaluate("document.querySelectorAll('.inspector-close').length"), 1)
+  assert.equal(
+    await evaluate("document.querySelectorAll('.footer-copy-btn, .revisit-mark').length"),
+    0,
+  )
+  assert.ok(await evaluate("!!document.querySelector('button[aria-label=全文訳をコピー]')"))
+  assert.equal(await evaluate("document.querySelector('.inspector-syntax-note').open"), false)
+  assert.deepEqual(
+    await evaluate("[...document.querySelectorAll('.vocab-term')].map(el => el.innerText)"),
+    ['subtle caveat', 'comes with'],
+  )
+  await evaluate("document.querySelector('.inspector-vocab-item').focus()")
+  await waitUntil(() =>
+    evaluate('document.querySelector(".active-phrase-mark")?.textContent === "subtle caveat"'),
+  )
+  await click(evaluate, '.inspector-vocab-item')
+  await waitUntil(() => finishPhrase && evaluate('!!document.querySelector(".inspector-headword")'))
+  assert.equal(
+    await evaluate('document.querySelector(".inspector-translation")?.innerText'),
+    '見落としやすい注意点',
+  )
+  finishPhrase()
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-example-ja")'))
+  const explanation = await evaluate('document.querySelector(".inspector-panel").innerText')
+  for (const text of [
+    '文脈上の意味',
+    '一見すると気づきにくい注意点',
+    'have / carry a subtle caveat',
+    'The benchmark comes with a subtle caveat.',
+    'そのベンチマークには見落としやすい注意点がある。',
+  ]) {
+    assert.ok(explanation.includes(text), text)
+  }
+  assert.equal(
+    await evaluate('document.querySelector(".active-phrase-mark")?.textContent'),
+    'subtle caveat',
+  )
+  assert.equal(await evaluate('document.querySelectorAll(".inspector-card").length'), 1)
+  await click(evaluate, '.inspector-topbar .inspector-link')
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-vocab-item")'))
+  assert.deepEqual(requests(), ['sentence', 'phrase'])
+  assert.equal((await get()).study.learningCount, 2)
+  hit()
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
+
+  const toggle = () =>
+    evaluate(
+      'document.dispatchEvent(new KeyboardEvent("keydown", {key:"l", metaKey:true, bubbles:true}));true',
+    )
+  await evaluate('document.querySelector(".reading-main").scrollTop = 800')
+  await toggle()
+  await waitUntil(() => evaluate('!!document.querySelector(".parallel")'))
+  assert.ok(await evaluate('document.querySelector(".canvas").scrollTop > 500'))
+  await evaluate('document.querySelector(".canvas").scrollTop = 400')
+  await toggle()
+  await waitUntil(() => evaluate('!!document.querySelector(".reading-main")'))
+  const restored = await evaluate('document.querySelector(".reading-main").scrollTop')
+  assert.ok(restored > 0 && restored < 800)
+
+  const nextSource = 'This comes with a different condition.'
+  await evaluate(`window.yakusu.startReading(${JSON.stringify(nextSource)})`)
+  await waitUntil(() =>
+    evaluate('document.querySelector(".reading-main")?.innerText.includes("different condition")'),
+  )
+  hit()
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-translation")'))
+  hit(2)
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-example-ja")'))
+  assert.deepEqual(requests(), ['sentence', 'phrase', 'phrase'])
+  assert.equal((await get()).study.learningCount, 3)
+  await click(evaluate, '.inspector-footer .inspector-link')
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
+  assert.equal((await get()).study.learningCount, 2)
+
+  const { x, y, end } = await evaluate(`(() => {
+    const node = document.querySelector('.reading-main .sentence').firstChild
+    const range = document.createRange()
+    range.setStart(node, node.data.indexOf('different'))
+    range.setEnd(node, node.data.indexOf('.'))
+    const rect = range.getBoundingClientRect()
+    return { x: Math.round(rect.left), y: Math.round(rect.top + rect.height / 2), end: Math.round(rect.right) }
+  })()`)
+  win.webContents.sendInputEvent({ type: 'mouseDown', button: 'left', clickCount: 1, x, y })
+  for (const left of [x + 10, end]) {
+    win.webContents.sendInputEvent({ type: 'mouseMove', modifiers: ['leftButtonDown'], x: left, y })
+  }
+  win.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, x: end, y })
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-error-box")'))
+  assert.equal(
+    await evaluate('document.querySelector(".active-phrase-mark")?.textContent'),
+    'different condition',
+  )
+  assert.equal((await get()).study.learningCount, 2)
+  await click(evaluate, '.inspector-error-box button')
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-example-ja")'))
+  assert.deepEqual(requests(), ['sentence', 'phrase', 'phrase', 'phrase', 'phrase'])
+  assert.equal((await get()).study.learningCount, 3)
+  await click(evaluate, '.inspector-footer .inspector-link')
+  await waitUntil(() => evaluate('!!document.querySelector(".inspector-placeholder")'))
+  assert.equal((await get()).study.learningCount, 2)
+  return generation
+}
+
 async function checkRequestBoundary(win, evaluate) {
   assert.deepEqual(await evaluate('Object.keys(window.yakusu).sort()'), [
     'abortTranslation',
     'cancelChatGPTSignIn',
     'chatGPTModels',
     'copyTranslation',
+    'explainSelection',
     'forgetChatGPT',
     'getApp',
     'getTranslationDisplay',
     'openLink',
     'openPermissions',
+    'removeStudyItem',
     'replySelection',
+    'runStudyAction',
     'saveSettings',
+    'selectInspection',
     'setShortcutRecording',
+    'setTranslationMode',
     'signInChatGPT',
     'signOutChatGPT',
+    'startReading',
     'startTranslation',
     'subscribe',
-    'translateSentence',
-    'undoSentence',
     'unlockChatGPT',
   ])
   const before = await evaluate('window.yakusu.getApp()')
@@ -239,26 +449,19 @@ async function checkRequestBoundary(win, evaluate) {
     ['translation:start', { text: 'invalid' }],
     ['translation:start', 'x'.repeat(1000001)],
     ['translation:start', 'This must never start.', 1],
+    ['translation:start-read'],
+    ['translation:start-read', { text: 'invalid' }],
+    ['translation:mode', { generation: 1, mode: 'unknown' }],
+    ['study:inspect', ''],
+    ['study:inspect', 42],
     ['translation:abort', -1],
     ['translation:abort', 0.5],
     ['translation:copy', 1],
     ['translation:copy', 'renderer text'],
-    ['translation:sentence', { id: 1 }],
-    [
-      'translation:sentence',
-      { generation: before.translation.generation, sentenceId: 's1', side: 'en', text: 'invalid' },
-    ],
-    [
-      'translation:sentence',
-      {
-        generation: before.translation.generation,
-        sentenceId: 's1',
-        side: 'source',
-        text: 'invalid',
-        before: [],
-      },
-    ],
-    ['translation:undo', { generation: -1, sentenceId: 's1' }],
+    ['study:explain', { generation: 1, sentenceId: 's1', selection: '   ' }],
+    ['study:explain', { generation: -1, sentenceId: 's1', selection: 'word' }],
+    ['study:remove', { itemId: 'not-a-uuid' }],
+    ['study:action', 'unknown-action'],
     ['permissions:open', 1],
     ['link:open', 'file:///tmp/invalid'],
     ['link:open', 'https:example.com'],
@@ -312,7 +515,12 @@ async function checkRequestBoundary(win, evaluate) {
 
 async function checkRestored(path, open = openShortcut) {
   try {
-    await waitUntil(() => registeredShortcuts.has(quickShortcut) && registeredShortcuts.has(open))
+    await waitUntil(
+      () =>
+        registeredShortcuts.has(quickShortcut) &&
+        registeredShortcuts.has(readShortcut) &&
+        registeredShortcuts.has(open),
+    )
   } catch (error) {
     throw new Error(`Shortcut recording did not restore registration after ${path}`, {
       cause: error,
@@ -537,101 +745,39 @@ app.once('browser-window-created', (_event, win) => {
       await waitUntil(() => clipboardWrites.length === 2)
       assert.equal(clipboardWrites.at(-1), '確認しました https://example.com/test')
       await waitUntil(() => evaluate('!!document.querySelector(".copy-toast")'))
-      const focusSentence = (side) =>
-        evaluate(`document.querySelector(".pair-cell.${side} .sentence").focus(); true`)
-      const setSentenceDraft = (text) =>
-        evaluate(`{
-          const field = document.querySelector(".sentence[contenteditable]");
-          field.textContent = ${JSON.stringify(text)};
-          field.dispatchEvent(new Event("input", { bubbles: true }));
-          true
-        }`)
-      const pressSentenceKey = (key, metaKey = false) =>
-        evaluate(`document.querySelector(".sentence[contenteditable]").dispatchEvent(
-          new KeyboardEvent("keydown", { key: ${JSON.stringify(key)}, metaKey: ${metaKey}, bubbles: true, cancelable: true })
-        ); true`)
-      await focusSentence('source')
-      await waitUntil(() =>
-        evaluate('document.querySelector(".sentence[contenteditable]")?.textContent === "test"'),
-      )
-      await setSentenceDraft('edited')
-      await waitUntil(() =>
-        evaluate(
-          'document.querySelector(".pair-cell.target .sentence")?.dataset.state === "stale"',
-        ),
-      )
-      await evaluate(`{
-        document.querySelector(".sentence[contenteditable]").blur();
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-        true
-      }`)
-      await waitUntil(() =>
-        evaluate(
-          'document.querySelector(".sentence[data-state=dirty]:not([contenteditable])")?.textContent === "edited"',
-        ),
-      )
-      await focusSentence('source')
-      await waitUntil(() =>
-        evaluate('document.querySelector(".sentence[contenteditable]")?.textContent === "edited"'),
-      )
-      await pressSentenceKey('Escape')
-      await waitUntil(() =>
-        evaluate(
-          'document.querySelector(".sentence[contenteditable]")?.textContent === "test" && !document.querySelector(".sentence[data-state=dirty]")',
-        ),
-      )
-      await setSentenceDraft('edited')
-      await waitUntil(() =>
-        evaluate('document.querySelector(".sentence[contenteditable]")?.dataset.state === "dirty"'),
-      )
-      await pressSentenceKey('Enter', true)
-      await waitUntil(() =>
-        evaluate(
-          'document.querySelector(".pair-cell.target .cell-text")?.textContent === "編集訳 edited"',
-        ),
-      )
       await evaluate('window.yakusu.copyTranslation("source")')
-      assert.equal(clipboardWrites.at(-1), 'edited')
-      await evaluate('window.yakusu.copyTranslation("target")')
-      assert.equal(clipboardWrites.at(-1), '編集訳 edited')
-      await click(evaluate, '.undo-btn')
-      await waitUntil(() =>
-        evaluate(
-          'document.querySelector(".pair-cell.target .cell-text")?.textContent === "確認しました https://example.com/test" && document.querySelector(".pair-cell.source .cell-text")?.textContent === "test"',
-        ),
+      assert.equal(clipboardWrites.at(-1), 'test')
+
+      const readGeneration = await checkReading(win, evaluate, get)
+      await evaluate('window.yakusu.startReading("Another subtle caveat appears here.")')
+      await waitUntil(
+        async () =>
+          (await get()).translation.kind === 'done' &&
+          (await get()).translation.generation > readGeneration,
       )
-      await focusSentence('target')
       await waitUntil(() =>
-        evaluate('!!document.querySelector(".pair-cell.target .sentence[contenteditable]")'),
+        evaluate('document.querySelector(".revisit-mark")?.textContent === "subtle caveat"'),
       )
-      await setSentenceDraft('新しい訳')
-      await waitUntil(() =>
-        evaluate('document.querySelector(".sentence[contenteditable]")?.dataset.state === "dirty"'),
-      )
-      await pressSentenceKey('Enter', true)
-      await waitUntil(() =>
-        evaluate(
-          'document.querySelector(".pair-cell.source .sentence[data-state=fresh] .new-text")?.textContent === "編集訳 新しい訳"',
-        ),
-      )
-      const generation = (await get()).translation.generation
+      const promptResult = await evaluate('window.yakusu.runStudyAction("copy-prompt")')
+      assert.equal(promptResult.ok, true)
+      assert.match(clipboardWrites.at(-1), /subtle caveat/)
+      const mcpResult = await evaluate('window.yakusu.runStudyAction("copy-mcp")')
+      assert.equal(mcpResult.ok, true)
+      assert.match(clipboardWrites.at(-1), /mcpServers/)
+      const openLogResult = await evaluate('window.yakusu.runStudyAction("open-log")')
+      assert.equal(openLogResult.ok, true)
+      assert.equal(revealedFiles.length, 1)
+
+      const secondGeneration = (await get()).translation.generation
       await evaluate(
-        `window.yakusu.translateSentence(${JSON.stringify({ generation, sentenceId: 's1', side: 'source', text: '' })})`,
+        `window.yakusu.setTranslationMode(${JSON.stringify({ generation: secondGeneration, mode: 'translate' })})`,
       )
       await waitUntil(() =>
         evaluate(
-          '!!document.querySelector(".undo-btn") && !document.querySelector(".pair-cell .sentence")',
+          'document.querySelector(".pair-cell.target")?.textContent.includes("確認しました")',
         ),
       )
-      const writes = clipboardWrites.length
-      await evaluate('window.yakusu.copyTranslation("target")')
-      assert.equal(clipboardWrites.length, writes)
-      await click(evaluate, '.undo-btn')
-      await waitUntil(() =>
-        evaluate(
-          'document.querySelector(".pair-cell.target .cell-text")?.textContent === "新しい訳"',
-        ),
-      )
+
       await click(evaluate, 'button[title="新しい文章を入力 ⌘N"]')
       await waitUntil(() => evaluate('!!document.querySelector(".draft-input")'))
       assert.equal((await get()).translation.kind, 'idle')
@@ -705,7 +851,7 @@ app.once('browser-window-created', (_event, win) => {
       await openSettings(evaluate)
       await waitUntil(() =>
         evaluate(
-          'document.querySelectorAll(".shortcut-setting")[1]?.querySelector(".warning")?.textContent.includes("登録できません")',
+          'document.querySelectorAll(".shortcut-setting")[2]?.querySelector(".warning")?.textContent.includes("登録できません")',
         ),
       )
       await closeSettings(evaluate)
@@ -718,6 +864,8 @@ app.once('browser-window-created', (_event, win) => {
       const trace = readFileSync(join(profile, 'trace.jsonl'), 'utf8')
       assert.ok(!trace.includes('new sentence.'))
       assert.ok(!trace.includes('確認しました'))
+      assert.ok(!trace.includes('subtle caveat'))
+      assert.ok(!trace.includes('文脈上の意味'))
 
       await saveSettings(evaluate, { shortcuts: { open: openShortcut } })
       await checkRestored('clearing the duplicate shortcut')
@@ -729,7 +877,7 @@ app.once('browser-window-created', (_event, win) => {
 
       assert.deepEqual(unexpectedRequests, [])
       console.log(
-        'GUI smoke passed: shortcut recording, restoration and conflict warning, renderer, IPC validation and sender gating, fallback, sentence rows, links, EOF error, abort, generation, draft/caret, atomic settings save, login-item failure, light theme, hide, trace privacy',
+        'GUI smoke passed: shortcut recording, restoration and conflict warning, renderer, IPC validation and sender gating, fallback, sentence and phrase gestures, independent reading panes, links, EOF error, abort, generation, draft/caret, atomic settings save, login-item failure, light theme, hide, trace privacy',
       )
       console.log(`Mock provider POST requests: ${calls.length}. Real provider requests: 0.`)
       clearTimeout(timeout)

@@ -2,7 +2,11 @@ import { z } from 'zod'
 import { defaultSettings, type Settings } from './settings'
 
 const shortcutSchema = z.string().min(1).max(100)
-const shortcutsSchema = z.object({ quick: shortcutSchema, open: shortcutSchema })
+const shortcutsSchema = z.object({
+  quick: shortcutSchema,
+  read: shortcutSchema.default('Command+Shift+U'),
+  open: shortcutSchema,
+})
 export const accountIdSchema = z
   .string()
   .min(1)
@@ -35,6 +39,7 @@ const legacySettingsSchema = z
     shortcuts: z
       .object({
         quick: shortcutSchema.catch(defaultSettings.shortcuts.quick),
+        read: shortcutSchema.catch(defaultSettings.shortcuts.read),
         open: shortcutSchema.catch(defaultSettings.shortcuts.open),
       })
       .catch(defaultSettings.shortcuts),
@@ -48,8 +53,14 @@ export function loadSettings(value: unknown): Settings {
   return legacySettingsSchema.parse(value)
 }
 
+const shortcutsPatchSchema = z.strictObject({
+  quick: shortcutSchema.optional(),
+  read: shortcutSchema.optional(),
+  open: shortcutSchema.optional(),
+})
+
 export const settingsPatchSchema = settingsSchema
-  .extend({ shortcuts: shortcutsSchema.partial().strict(), translation: translationSchema })
+  .extend({ shortcuts: shortcutsPatchSchema, translation: translationSchema })
   .partial()
   .strict()
 const keyUpdateSchema = z.string().max(1024).trim().min(1).nullable()

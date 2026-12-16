@@ -76,167 +76,112 @@ it('keeps the completed translation, which can no longer be aborted', () => {
   expect(state.display()).toBe(done)
 })
 
-function translated(emit: (event: AppEvent) => void = () => {}) {
-  const state = new TranslationState(emit)
-  const { id: generation, signal } = state.begin({ ...input, source: 'One.\nTwo.\n\nThree.' })
-  const request = { id: generation, signal }
-  state.update(request, { kind: 'text', text: '[s1] 一。\n[s2] 二。\n[s3] 三。' })
+it('separates a one-word sentence from a lookup of that word and ignores a partial reference', () => {
+  const state = new TranslationState(() => {})
+  const request = state.begin({ ...input, mode: 'read', source: 'Nevertheless' })
+  state.update(request, { kind: 'text', text: '[s1] それで' })
+  const sentence = state.beginExplain(request.id, 's1')
+  expect(sentence).toMatchObject({ scope: 'sentence', sentenceTranslation: '' })
+  state.update(request, { kind: 'text', text: 'も' })
   state.update(request, { kind: 'done' })
-  return { state, generation }
-}
-
-it('publishes reverse edits with context from the committed document and undoes the applied pair', () => {
-  const events: AppEvent[] = []
-  const { state, generation } = translated((event) => events.push(event))
-  const sentenceId = 's2'
-  const request = state.edit({ generation, sentenceId, side: 'target', text: ' 二つ。 ' })
-  expect(request).toMatchObject({
-    direction: { source: 'ja', target: 'en' },
-    text: '二つ。',
-    before: [{ source: '一。', target: 'One.' }],
-    after: [{ source: '三。', target: 'Three.' }],
-  })
-  if (!request) throw new Error('Expected a retranslation')
-  expect(state.edit({ generation, sentenceId, side: 'target', text: '重複' })).toBeUndefined()
-  expect(events.at(-1)).toMatchObject({
-    kind: 'translation',
-    display: { columns: { source: 'One.\nTwo.\n\nThree.', target: '一。\n二。\n\n三。' } },
-  })
-  state.update(request, { kind: 'sentence-text', sentenceId, text: 'Two' })
-  expect(events.at(-1)).toMatchObject({
-    kind: 'translation',
-    display: {
-      lines: [
-        expect.anything(),
-        {
-          sentences: [
-            { id: sentenceId, work: { kind: 'translating', side: 'source', text: 'Two' } },
-          ],
-        },
-        expect.anything(),
-      ],
-    },
-  })
-  state.update(request, { kind: 'sentence-text', sentenceId, text: ' items.' })
-  state.update(request, { kind: 'apply', sentenceId, refusedMessage: 'refused' })
-  expect(events.at(-1)).toMatchObject({
-    kind: 'translation',
-    display: {
-      columns: { source: 'One.\nTwo items.\n\nThree.', target: '一。\n二つ。\n\n三。' },
-      lines: [
-        expect.anything(),
-        { sentences: [{ id: sentenceId, undoSide: 'source' }] },
-        expect.anything(),
-      ],
-    },
-  })
-  expect(
-    state.edit({ generation, sentenceId: 's3', side: 'source', text: 'Third.' })?.before,
-  ).toEqual([
-    { source: 'One.', target: '一。' },
-    { source: 'Two items.', target: '二つ。' },
-  ])
-  state.undo({ generation, sentenceId })
-  expect(state.display()).toMatchObject({
-    columns: { source: 'One.\nTwo.\n\nThree.', target: '一。\n二。\n\n三。' },
-  })
+  const word = state.beginExplain(request.id, 's1', 'Nevertheless')
+  expect(word).toMatchObject({ scope: 'phrase', sentenceTranslation: 'それでも' })
+  expect(state.display()).toMatchObject({ activeInspectionId: word?.cardId })
+  expect(state.beginExplain(request.id, 's1')).toBeUndefined()
+  expect(state.display()).toMatchObject({ activeInspectionId: sentence?.cardId })
 })
 
-it('removes an emptied sentence from both copied columns and keeps its undo', () => {
-  const { state, generation } = translated()
-  const sentenceId = 's2'
-  expect(state.edit({ generation, sentenceId, side: 'source', text: '  ' })).toBeUndefined()
-  expect(state.display()).toMatchObject({
-    columns: { source: 'One.\n\nThree.', target: '一。\n\n三。' },
-    lines: [
-      expect.anything(),
-      { sentences: [{ id: sentenceId, source: '', target: '', undoSide: 'target' }] },
-      expect.anything(),
-    ],
+it('manages reading mode, single-slot active inspection, deduplication, removal, and abort while done', () => {
+  const state = new TranslationState(() => {})
+  const capture = state.begin({ kind: 'capture', mode: 'read' })
+  state.update(capture, {
+    kind: 'input',
+    source: 'First sentence. Second sentence with a subtle caveat.',
+    direction: { source: 'en', target: 'ja' },
+    truncated: false,
   })
-  state.undo({ generation, sentenceId })
-  expect(state.display()).toMatchObject({
-    columns: { source: 'One.\nTwo.\n\nThree.', target: '一。\n二。\n\n三。' },
+  state.update(capture, {
+    kind: 'text',
+    text: '[s1] 一つ目の文。\n[s2] 微妙な注意点を含む二つ目の文。',
   })
-})
+  state.update(capture, { kind: 'done' })
 
-it('keeps failed edits out of the copied text and publishes their errors', () => {
-  const { state, generation } = translated()
-  const sentenceId = 's1'
-  const request = state.edit({ generation, sentenceId, side: 'source', text: 'First.' })
-  if (!request) throw new Error('Expected a retranslation')
-  state.update(request, { kind: 'sentence-text', sentenceId, text: '<<refused>>' })
-  state.update(request, { kind: 'apply', sentenceId, refusedMessage: 'Cannot translate' })
-  expect(state.editFailed(sentenceId)).toBe(true)
   expect(state.display()).toMatchObject({
-    columns: { source: 'One.\nTwo.\n\nThree.', target: '一。\n二。\n\n三。' },
-    lines: [
-      { sentences: [{ id: sentenceId, work: { kind: 'error', message: 'Cannot translate' } }] },
-      expect.anything(),
-      expect.anything(),
-    ],
+    kind: 'done',
+    mode: 'read',
+    activeInspectionId: null,
+    explanations: [],
   })
-  expect(state.edit({ generation, sentenceId, side: 'source', text: 'First one.' })).toBeDefined()
-  expect(state.editFailed(sentenceId)).toBe(false)
-})
 
-it('aborts every retranslation in the generation and ignores late chunks after a retry', () => {
-  const { state, generation } = translated()
-  const sentenceId = 's1'
-  const request = state.edit({ generation, sentenceId, side: 'source', text: 'First.' })
-  const another = state.edit({ generation, sentenceId: 's2', side: 'source', text: 'Second.' })
-  if (!request || !another) throw new Error('Expected two retranslations')
+  const job = state.beginExplain(capture.id, 's2', ' subtle caveat ')
+  expect(job).toMatchObject({
+    id: capture.id,
+    scope: 'phrase',
+    selection: 'subtle caveat',
+    sentence: 'Second sentence with a subtle caveat.',
+    sentenceTranslation: '微妙な注意点を含む二つ目の文。',
+    before: ['First sentence.'],
+    after: [],
+  })
+  if (!job) throw new Error('Expected explain job')
+  expect(state.display()).toMatchObject({ activeInspectionId: job.cardId })
   expect(canAbort(state.display())).toBe(true)
-  expect(state.abort(generation - 1)).toBe(false)
-  expect(state.abort(generation)).toBe(true)
-  expect(request.signal.aborted).toBe(true)
-  expect(another.signal.aborted).toBe(true)
+
+  const studyItemId = '00000000-0000-4000-8000-000000000010'
+  state.completeExplain(job, {
+    sentenceId: 's2',
+    selection: job.selection,
+    studyItemId,
+    meaning: '微妙な注意点',
+    canonical: 'subtle caveat',
+    category: 'idiom',
+    explanation: '見落としやすい条件を指します。',
+    detail: {
+      scope: 'phrase',
+      pos: '名詞句',
+      nuance: '見落としやすい条件を指します。',
+      pattern: 'have a subtle caveat',
+      exampleEn: 'It has a subtle caveat.',
+      exampleJa: 'それには微妙な注意点がある。',
+    },
+  })
   expect(canAbort(state.display())).toBe(false)
-  const retry = state.edit({ generation, sentenceId, side: 'source', text: 'First again.' })
-  if (!retry) throw new Error('Expected a retry')
-  expect(retry.signal.aborted).toBe(false)
-  expect(state.restoresCancelledDraft(request)).toBe(false)
-  expect(state.restoresCancelledDraft(another)).toBe(true)
-  const pending = state.display()
-  state.update(request, { kind: 'sentence-text', sentenceId, text: 'old' })
-  state.update(request, { kind: 'apply', sentenceId, refusedMessage: 'refused' })
-  expect(state.display()).toBe(pending)
-})
+  expect(state.display()).toMatchObject({
+    activeInspectionId: job.cardId,
+    explanations: [
+      {
+        id: job.cardId,
+        scope: 'phrase',
+        status: 'ready',
+        studyItemId,
+        canonical: 'subtle caveat',
+      },
+    ],
+  })
 
-it('drops stale sentence requests and aborts a waiting edit when a new session starts', () => {
-  const { state, generation } = translated()
-  const sentenceId = 's1'
-  const request = state.edit({ generation, sentenceId, side: 'source', text: 'First.' })
-  if (!request) throw new Error('Expected a retranslation')
-  const next = state.begin(input)
-  expect(request.signal.aborted).toBe(true)
-  state.update(next, { kind: 'text', text: '[s1] 新しい。' })
-  state.update(next, { kind: 'done' })
-  const display = state.display()
-  expect(state.edit({ generation, sentenceId, side: 'source', text: '' })).toBeUndefined()
-  state.undo({ generation, sentenceId })
-  state.update(request, { kind: 'apply', sentenceId, refusedMessage: 'refused' })
-  expect(state.display()).toBe(display)
-  expect(display).toMatchObject({ columns: { source: 'A sentence.', target: '新しい。' } })
-})
+  state.selectInspection(capture.id, null)
+  expect(state.display()).toMatchObject({ activeInspectionId: null })
+  expect(state.beginExplain(capture.id, 's2', 'SUBTLE CAVEAT')).toBeUndefined()
+  expect(state.display()).toMatchObject({
+    activeInspectionId: job.cardId,
+    explanations: [{ id: job.cardId }],
+  })
 
-it('keeps a cancelled draft away from a sentence deleted or undone after the abort', () => {
-  const { state, generation } = translated()
-  const sentenceId = 's1'
-  const first = state.edit({ generation, sentenceId, side: 'source', text: 'First.' })
-  if (!first) throw new Error('Expected a retranslation')
-  state.update(first, { kind: 'sentence-text', sentenceId, text: '一つ目。' })
-  state.update(first, { kind: 'apply', sentenceId, refusedMessage: 'refused' })
-  const cancelled = state.edit({ generation, sentenceId, side: 'source', text: 'First again.' })
-  if (!cancelled) throw new Error('Expected a second retranslation')
-  expect(state.abort(generation)).toBe(true)
-  expect(state.restoresCancelledDraft(cancelled)).toBe(true)
-  state.undo({ generation, sentenceId })
-  expect(state.restoresCancelledDraft(cancelled)).toBe(false)
+  state.removeExplanation({ studyItemId })
+  expect(state.display()).toMatchObject({ activeInspectionId: null, explanations: [] })
 
-  const other = state.edit({ generation, sentenceId: 's2', side: 'source', text: 'Second.' })
-  if (!other) throw new Error('Expected a retranslation of s2')
-  expect(state.abort(generation)).toBe(true)
-  expect(state.edit({ generation, sentenceId: 's2', side: 'source', text: '' })).toBeUndefined()
-  expect(state.restoresCancelledDraft(other)).toBe(false)
+  const pendingExplain = state.beginExplain(capture.id, 's1')
+  if (!pendingExplain) throw new Error('Expected second explain job')
+  expect(pendingExplain.scope).toBe('sentence')
+  expect(state.display()).toMatchObject({ activeInspectionId: pendingExplain.cardId })
+  expect(state.abort(capture.id)).toBe(true)
+  expect(pendingExplain.signal.aborted).toBe(true)
+  expect(state.display()).toMatchObject({
+    kind: 'done',
+    activeInspectionId: null,
+    explanations: [],
+  })
+
+  state.setMode(capture.id, 'translate')
+  expect(state.display()).toMatchObject({ mode: 'translate' })
 })

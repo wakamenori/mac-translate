@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { emptyOutput, parseOutput } from '../src/shared/parser'
 import { segmentDocument, taggedInput } from '../src/shared/segment'
 import { parseSSE, type SSEState } from '../src/shared/sse'
-import { buildPrompt, buildSentencePrompt, directionFromText } from '../src/shared/prompts'
+import { buildExplainPrompt, buildPrompt, directionFromText } from '../src/shared/prompts'
 import { channels } from '../src/shared/ipc'
 import { requestSchemas } from '../src/shared/ipc-requests'
 import { defaultSettings } from '../src/shared/settings'
@@ -248,34 +248,65 @@ it('aborts capture before text is available and drops its delayed response', () 
   expect(sessionReducer(next, input)).toEqual(next)
 })
 
-it('accepts edits and deletions addressed by generation, sentence, and side', () => {
-  const schema = requestSchemas[channels.sentence]
-  const request = { generation: 1, sentenceId: 's2', side: 'source', text: 'hello' }
-  expect(schema.parse(request)).toEqual(request)
-  expect(schema.parse({ ...request, sentenceId: 'all', side: 'target', text: '' }).text).toBe('')
-  for (const invalid of [
-    { generation: -1 },
-    { sentenceId: 's0' },
-    { side: 'fr' },
-    { before: [] },
-  ]) {
-    expect(schema.safeParse({ ...request, ...invalid }).success).toBe(false)
-  }
+it('validates copy side and reading mode IPC requests', () => {
   expect(requestSchemas[channels.copy].parse('target')).toBe('target')
   expect(requestSchemas[channels.copy].safeParse('text from the renderer').success).toBe(false)
+  expect(
+    requestSchemas[channels.explain].parse({
+      generation: 1,
+      sentenceId: 's2',
+      selection: '  subtle caveat  ',
+    }),
+  ).toEqual({
+    generation: 1,
+    sentenceId: 's2',
+    selection: 'subtle caveat',
+  })
+  expect(
+    requestSchemas[channels.explain].safeParse({
+      generation: 1,
+      sentenceId: 's2',
+      selection: '   ',
+    }).success,
+  ).toBe(false)
+  expect(requestSchemas[channels.mode].parse({ generation: 1, mode: 'read' })).toEqual({
+    generation: 1,
+    mode: 'read',
+  })
+  expect(requestSchemas[channels.inspect].parse('e1')).toBe('e1')
+  expect(requestSchemas[channels.inspect].parse(null)).toBeNull()
+  expect(requestSchemas[channels.inspect].safeParse('').success).toBe(false)
 })
 
-describe('sentence retranslation prompt', () => {
-  it('names the direction and lists neighbouring pairs before the sentence', () => {
-    const prompt = buildSentencePrompt({
-      direction: { source: 'ja', target: 'en' },
-      text: '金曜の朝までに送りたい。',
-      before: [{ source: '下書きを見てほしい。', target: 'Please look at the draft.' }],
-      after: [],
-    })
-    expect(prompt.system).toContain('from ja into en')
-    expect(prompt.input).toBe(
-      'Before:\n下書きを見てほしい。\n=> Please look at the draft.\n\nTranslate:\n金曜の朝までに送りたい。',
-    )
+it('builds distinct rich explanation prompts for phrase selections and full sentences', () => {
+  const phrase = buildExplainPrompt({
+    scope: 'phrase',
+    direction: { source: 'en', target: 'ja' },
+    selection: 'at the expense of',
+    sentence: 'Speed came at the expense of clarity.',
+    sentenceTranslation: '明快さを犠牲にして速度が優先された。',
+    before: ['We shipped early.'],
+    after: [],
   })
+  expect(phrase.system).toContain('[meaning]')
+  expect(phrase.system).toContain('[nuance]')
+  expect(phrase.system).toContain('[pattern]')
+  expect(phrase.system).toContain('[example_en]')
+  expect(phrase.system).toContain('vocabulary | idiom | syntax')
+  expect(phrase.input).toContain('Selected part:\nat the expense of')
+  expect(phrase.input).toContain('Context before:\nWe shipped early.')
+
+  const full = buildExplainPrompt({
+    scope: 'sentence',
+    direction: { source: 'en', target: 'ja' },
+    selection: 'Speed came at the expense of clarity.',
+    sentence: 'Speed came at the expense of clarity.',
+    sentenceTranslation: '',
+    before: [],
+    after: [],
+  })
+  expect(full.system).toContain('[item]')
+  expect(full.system).toContain('[syntax]')
+  expect(full.system).toContain('idiom | vocabulary | syntax')
+  expect(full.input).not.toContain('Selected part:')
 })

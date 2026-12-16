@@ -2,6 +2,12 @@ type Sentence = { id: string; text: string }
 type LineBreak = 'start' | 'newline' | 'blank'
 export type Line<T> = { before: LineBreak; sentences: T[] }
 export type SourceDocument = { lines: Line<Sentence>[] }
+export const documentCharacterLimit = 10_000
+
+export function limitDocument(text: string) {
+  if (text.length <= documentCharacterLimit) return text
+  return Array.from(text).slice(0, documentCharacterLimit).join('')
+}
 
 const listItem = /^\s*([-*・•]|\d+[.)])\s+/
 const sentenceEnd = /[.!?。！？:：]["'”’）)]*\s*$/

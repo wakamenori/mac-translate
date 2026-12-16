@@ -22,9 +22,11 @@ import { SettingsStore } from './settings'
 import { ProviderError, ProviderService, type Fetcher, type TranslationInput } from './provider'
 import { ChatGPTAuth, ChatGPTAuthError } from './chatgpt-auth'
 import { ChatGPTProvider, ChatGPTResponseError } from './chatgpt-provider'
-import { buildPrompt, buildSentencePrompt, directionFromText } from '../shared/prompts'
-import { taggedInput } from '../shared/segment'
-import type { Failure, SessionStart } from '../shared/session'
+import { StudyStore } from './study-store'
+import { buildExplainPrompt, buildPrompt, directionFromText } from '../shared/prompts'
+import { limitDocument, taggedInput } from '../shared/segment'
+import type { Failure, SessionMode, SessionStart } from '../shared/session'
+import { buildSocraticCoachPrompt, parseExplanation } from '../shared/study'
 import { TranslationState, type TranslationRequest } from './translation-state'
 import {
   channels,
@@ -33,6 +35,7 @@ import {
   type ChatGPTResult,
   type IPCResponse,
   type RequestChannel,
+  type StudyActionResult,
 } from '../shared/ipc'
 import { requestSchemas, type IPCRequest, type Side } from '../shared/ipc-requests'
 import { sameTranslation, type ShortcutStatus, type Permissions } from '../shared/settings'
@@ -53,6 +56,7 @@ let helperMayOwnClipboard = false
 let permissions: Permissions = { accessibility: false, postEvent: false }
 let shortcuts: ShortcutStatus = {
   quick: { accelerator: '', registered: false },
+  read: { accelerator: '', registered: false },
   open: { accelerator: '', registered: false },
 }
 let shortcutRecording: { id: string; visibilityCheck: ReturnType<typeof setInterval> } | null = null
@@ -70,6 +74,7 @@ type Trace = {
 let trace: Trace | null = null
 const traceEnabled = process.env.YAKUSU_TRACE === '1'
 const userData = app.getPath('userData')
+const studyStore = new StudyStore(join(userData, 'study'))
 const writeDiagnostic = (event: string) =>
   appendFile(join(userData, 'app.log'), `${new Date().toISOString()} ${event}\n`, {
     mode: 0o600,
@@ -156,9 +161,13 @@ function refreshShortcuts(rebind = false) {
   if (shortcutRecording !== null || quitting) return
   const settings = store.get()
   const quick = process.env.YAKUSU_SHORTCUT || settings.shortcuts.quick
+  const read = process.env.YAKUSU_READ_SHORTCUT || settings.shortcuts.read
   const open = settings.shortcuts.open
   const keepRegistrations =
-    !rebind && shortcuts.quick.accelerator === quick && shortcuts.open.accelerator === open
+    !rebind &&
+    shortcuts.quick.accelerator === quick &&
+    shortcuts.read.accelerator === read &&
+    shortcuts.open.accelerator === open
   if (!keepRegistrations) globalShortcut.unregisterAll()
   const register = (accelerator: string, callback: () => void) => {
     try {
@@ -175,7 +184,12 @@ function refreshShortcuts(rebind = false) {
   }
   shortcuts = {
     quick: refresh('quick', quick, () => {
-      if (!window.isDestroyed()) void quickTranslate().catch(() => log('quick-translation-failed'))
+      if (!window.isDestroyed())
+        void quickTranslate('translate').catch(() => log('quick-translation-failed'))
+    }),
+    read: refresh('read', read, () => {
+      if (!window.isDestroyed())
+        void quickTranslate('read').catch(() => log('read-translation-failed'))
     }),
     open: refresh('open', open, () => {
       if (window.isDestroyed()) return
@@ -184,6 +198,7 @@ function refreshShortcuts(rebind = false) {
     }),
   }
   if (!shortcuts.quick.registered) log('quick-shortcut-registration-failed')
+  if (!shortcuts.read.registered) log('read-shortcut-registration-failed')
   if (!shortcuts.open.registered) log('open-shortcut-registration-failed')
   emit({ kind: 'settings' })
 }
@@ -231,13 +246,13 @@ function ownSelection() {
     emit({ kind: 'selection', id })
   })
 }
-async function quickTranslate() {
+async function quickTranslate(mode: SessionMode = 'translate') {
   const shortcutStarted = performance.now()
   if (helperMayOwnClipboard || translation.session.kind === 'capturing') return
   warmAPI()
   const own = window.isFocused()
   const ownText = own ? ownSelection() : null
-  const context = begin({ kind: 'capture' }, shortcutStarted)
+  const context = begin({ kind: 'capture', mode }, shortcutStarted)
   mark('captureStart')
   helperMayOwnClipboard = !own
   const capture = ownText
@@ -255,7 +270,7 @@ async function quickTranslate() {
   context.current.captureReason = result.ok ? 'ok' : result.reason
   if (!translation.isCurrent(context)) return
   if (result.ok) {
-    void translate(result.text, context).catch(() => log('translation-failed'))
+    void translate(result.text, mode, context).catch(() => log('translation-failed'))
     bringForward()
   } else {
     translation.update(context, { kind: 'reset' })
@@ -334,14 +349,18 @@ async function chatgptResult<T>(run: () => Promise<T>): Promise<ChatGPTResult<T>
   }
 }
 
-async function translate(source: string, capture?: TranslationRequest & { current: Trace }) {
+async function translate(
+  source: string,
+  mode: SessionMode = 'translate',
+  capture?: TranslationRequest & { current: Trace },
+) {
   const started = performance.now()
-  const chars = Array.from(source)
-  const input = chars.slice(0, 10000).join('')
+  const input = limitDocument(source)
   const start = (
     input.trim()
       ? {
           kind: 'input',
+          mode,
           source: input,
           direction: directionFromText(input),
           truncated: input.length !== source.length,
@@ -410,6 +429,7 @@ async function snapshot(): Promise<AppSnapshot> {
     loginItemPending: appliedLoginItem !== settings.launchAtLogin,
     shortcuts,
     permissions,
+    study: studyStore.summary(),
     translation: translation.display(),
   }
 }
@@ -435,44 +455,101 @@ async function copyText(side: Side = 'target') {
   await clipboard.writeText(text)
   emit({ kind: 'copied' })
 }
-async function translateSentence(
-  request: IPCRequest<typeof channels.sentence>,
-): Promise<IPCResponse<typeof channels.sentence>> {
-  const edit = translation.edit(request)
-  if (!edit) return
-  const { sentenceId } = request
-  const prompt = buildSentencePrompt(edit)
+async function explainSelection(request: IPCRequest<typeof channels.explain>) {
+  const job = translation.beginExplain(request.generation, request.sentenceId, request.selection)
+  if (!job) return
+  warmAPI()
+  const prompt = buildExplainPrompt(job)
+  let raw = ''
   try {
     await requestTranslation({
       input: prompt.input,
       system: prompt.system,
-      signal: edit.signal,
+      signal: job.signal,
       hooks: {
         meta: () => {},
         mark: () => {},
-        text: (text) => translation.update(edit, { kind: 'sentence-text', sentenceId, text }),
+        text: (chunk) => {
+          raw += chunk
+          if (!chunk.includes('\n')) return
+          const lines = raw.slice(0, raw.lastIndexOf('\n'))
+          const partial = parseExplanation(lines, job.selection, job.scope, job.sentenceTranslation)
+          if (partial) {
+            translation.update(job, { kind: 'explain-progress', id: job.cardId, partial })
+          }
+        },
       },
     })
-  } catch (error) {
-    if (!translation.isCurrent(edit))
-      return translation.restoresCancelledDraft(edit) ? 'restore-draft' : undefined
-    const code = failureCode(error)
-    log('sentence-' + code)
-    translation.update(edit, {
-      kind: 'edit-error',
-      sentenceId,
-      message: code === 'refused' ? 'この文は翻訳できませんでした' : failures[code].message,
+    if (job.id !== translation.session.generation || job.signal.aborted) return
+    const latestTranslation =
+      job.sentenceTranslation ||
+      (translation.session.kind === 'done'
+        ? translation.sentenceTranslation(job.id, request.sentenceId)
+        : '')
+    const parsed = parseExplanation(raw, job.selection, job.scope, latestTranslation)
+    if (!parsed || (parsed.detail.scope === 'sentence' && !parsed.detail.vocab.length))
+      throw new ProviderError('refused')
+    const saved = studyStore.addCapture({
+      selection: job.selection,
+      sentence: job.sentence,
+      sentenceTranslation:
+        job.scope === 'sentence' ? parsed.meaning : limitDocument(latestTranslation),
+      contextBefore: job.before.join(' '),
+      contextAfter: job.after.join(' '),
+      meaning: parsed.meaning,
+      canonical: parsed.canonical,
+      category: parsed.category,
+      explanation: parsed.explanation,
     })
-    return 'restore-draft'
+    translation.completeExplain(job, {
+      sentenceId: request.sentenceId,
+      selection: job.selection,
+      studyItemId: saved.id,
+      ...parsed,
+    })
+    emit({ kind: 'study', study: studyStore.summary() })
+  } catch (error) {
+    if (job.id !== translation.session.generation || job.signal.aborted) return
+    const code = failureCode(error)
+    log('explain-' + code)
+    const message = code === 'refused' ? 'この箇所は解説できませんでした' : failures[code].message
+    translation.failExplain(job, message)
   }
-  if (!translation.isCurrent(edit))
-    return translation.restoresCancelledDraft(edit) ? 'restore-draft' : undefined
-  translation.update(edit, {
-    kind: 'apply',
-    sentenceId,
-    refusedMessage: 'この文は翻訳できませんでした',
-  })
-  if (translation.editFailed(sentenceId)) return 'restore-draft'
+}
+async function runStudyAction(
+  action: IPCRequest<typeof channels.studyAction>,
+): Promise<StudyActionResult> {
+  switch (action) {
+    case 'copy-prompt': {
+      const items = studyStore.listItems()
+      if (items.length === 0) {
+        return { ok: false, message: 'まだつまずき記録がありません' }
+      }
+      await clipboard.writeText(buildSocraticCoachPrompt(items))
+      return { ok: true, message: 'AI復習プロンプトをコピーしました' }
+    }
+    case 'copy-mcp': {
+      const entry = app.isPackaged
+        ? join(process.resourcesPath, 'app.asar/out/main/mcp.js')
+        : join(app.getAppPath(), 'out/main/mcp.js')
+      const config = {
+        mcpServers: {
+          yakusu: {
+            command: process.execPath,
+            args: [entry],
+            env: { ELECTRON_RUN_AS_NODE: '1' },
+          },
+        },
+      }
+      await clipboard.writeText(JSON.stringify(config, null, 2))
+      return { ok: true, message: 'MCP設定JSONをコピーしました' }
+    }
+    case 'open-log': {
+      const file = studyStore.ensureMarkdown()
+      shell.showItemInFolder(file)
+      return { ok: true, message: '学習ログをFinderで表示しました' }
+    }
+  }
 }
 function syncLoginItem() {
   const options = { args: ['--autostart'] }
@@ -554,7 +631,16 @@ function setupIPC() {
     return snapshot()
   })
   handleRequest(channels.start, (text) => {
-    void translate(text).catch(() => log('translation-failed'))
+    void translate(text, 'translate').catch(() => log('translation-failed'))
+  })
+  handleRequest(channels.startRead, (text) => {
+    void translate(text, 'read').catch(() => log('translation-failed'))
+  })
+  handleRequest(channels.mode, ({ generation, mode }) => {
+    translation.setMode(generation, mode)
+  })
+  handleRequest(channels.inspect, (id) => {
+    translation.selectInspection(translation.session.generation, id)
   })
   handleRequest(channels.recording, ({ id, active }) => {
     if (active) startShortcutRecording(id)
@@ -563,8 +649,16 @@ function setupIPC() {
   handleRequest(channels.display, () => translation.display())
   handleRequest(channels.abort, (generation) => abort(generation))
   handleRequest(channels.copy, (side) => copyText(side))
-  handleRequest(channels.sentence, (request) => translateSentence(request))
-  handleRequest(channels.undo, (request) => translation.undo(request))
+  handleRequest(channels.explain, (request) => explainSelection(request))
+  handleRequest(channels.removeStudy, ({ itemId, generation }) => {
+    studyStore.deleteCapture(itemId)
+    translation.removeExplanation({
+      studyItemId: itemId,
+      ...(generation !== undefined ? { generation } : {}),
+    })
+    emit({ kind: 'study', study: studyStore.summary() })
+  })
+  handleRequest(channels.studyAction, (action) => runStudyAction(action))
   handleRequest(channels.permissions, () =>
     shell.openExternal(
       'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
@@ -623,6 +717,11 @@ async function createWindow() {
   window.on('focus', () => {
     warmAPI()
     emit({ kind: 'focusInput' })
+    try {
+      emit({ kind: 'study', study: studyStore.summary() })
+    } catch {
+      log('study-refresh-failed')
+    }
     void refreshPermissions()
       .then(() => emit({ kind: 'settings' }))
       .catch(() => log('permission-refresh-failed'))

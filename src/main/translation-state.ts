@@ -1,31 +1,44 @@
-import { refusal } from '../shared/parser'
+import type { Direction } from '../shared/ipc-requests'
 import { joinLines } from '../shared/segment'
 import {
   canAbort,
   initialDisplay,
   initialSession,
-  otherSide,
   readDocument,
   sessionReducer,
+  type ExplanationScope,
   type SessionAction,
+  type SessionMode,
   type SessionStart,
   type SessionUpdate,
   type TranslationDisplay,
 } from '../shared/session'
-import type { AppEvent, channels } from '../shared/ipc'
-import type { IPCRequest } from '../shared/ipc-requests'
+import type { ParsedExplanation } from '../shared/study'
+import type { AppEvent } from '../shared/ipc'
 
 export type TranslationRequest = { id: number; signal: AbortSignal }
+export type ExplainRequest = {
+  id: number
+  cardId: string
+  scope: ExplanationScope
+  signal: AbortSignal
+  selection: string
+  sentence: string
+  sentenceTranslation: string
+  before: string[]
+  after: string[]
+  direction: Direction
+}
 
 export class TranslationState {
   private state = initialSession
   private revision = 0
   private controller = new AbortController()
+  private explainController = new AbortController()
+  private explainCount = 0
   private firstOutput = false
   private awaitingDisplayRead = false
   private cachedDisplay = initialDisplay
-  private submissions = new Map<string, number>()
-  private submissionCount = 0
 
   constructor(private emit: (event: AppEvent) => void) {}
 
@@ -40,6 +53,8 @@ export class TranslationState {
   begin(start: SessionStart): TranslationRequest {
     this.controller.abort()
     this.controller = new AbortController()
+    this.explainController.abort()
+    this.explainController = new AbortController()
     this.firstOutput = false
     const id = this.state.generation + 1
     this.apply({ ...start, generation: id })
@@ -58,57 +73,114 @@ export class TranslationState {
     if (generation !== this.state.generation || !canAbort(this.state)) return false
     this.controller.abort()
     this.controller = new AbortController()
+    this.explainController.abort()
+    this.explainController = new AbortController()
     this.apply({ kind: 'abort', generation })
     return true
   }
 
-  edit(request: IPCRequest<typeof channels.sentence>) {
+  setMode(generation: number, mode: SessionMode) {
+    return this.apply({ kind: 'mode', generation, mode })
+  }
+
+  selectInspection(generation: number, id: string | null) {
+    return this.apply({ kind: 'inspect-select', generation, id })
+  }
+
+  beginExplain(
+    generation: number,
+    sentenceId: string,
+    selection?: string,
+  ): ExplainRequest | undefined {
     const state = this.state
-    if (!('lines' in state) || !this.apply({ kind: 'edit', ...request })) return
-    const submission = ++this.submissionCount
-    this.submissions.set(request.sentenceId, submission)
-    const text = request.text.trim()
-    if (!text) return
-    const side = request.side
-    const target = otherSide[side]
-    const sentences = state.lines
-      .flatMap((line) => line.sentences)
-      .filter((sentence) => sentence.source || sentence.target)
-    const index = sentences.findIndex(({ id }) => id === request.sentenceId)
-    const context = (list: typeof sentences) =>
-      list
-        .filter((sentence) => sentence[side].trim() && sentence[target].trim())
-        .map((sentence) => ({ source: sentence[side], target: sentence[target] }))
+    if (generation !== state.generation || !('document' in state)) return undefined
+    const lines = 'lines' in state ? state.lines : readDocument(state, false).lines
+    const sentences = lines.flatMap((line) => line.sentences)
+    const index = sentences.findIndex((s) => s.id === sentenceId)
+    const current = sentences[index]
+    if (!current || !current.source.trim()) return undefined
+    const scope: ExplanationScope = selection === undefined ? 'sentence' : 'phrase'
+    const trimmed = (selection ?? current.source).trim()
+    if (!trimmed) return undefined
+    const lower = trimmed.toLowerCase()
+    const existing = state.explanations.find(
+      (card) =>
+        card.status !== 'error' &&
+        card.scope === scope &&
+        card.sentenceId === sentenceId &&
+        card.selection.toLowerCase() === lower,
+    )
+    if (existing) {
+      this.selectInspection(generation, existing.id)
+      return undefined
+    }
+    const cardId = `e${++this.explainCount}`
+    this.apply({
+      kind: 'explain-start',
+      generation,
+      card: { id: cardId, sentenceId, selection: trimmed, scope, status: 'loading' },
+    })
     return {
-      id: request.generation,
-      signal: this.controller.signal,
-      sentenceId: request.sentenceId,
-      submission,
-      text,
-      direction: { source: state.direction[side], target: state.direction[target] },
-      before: context(sentences.slice(Math.max(0, index - 2), index)),
-      after: context(sentences.slice(index + 1, index + 3)),
+      id: generation,
+      cardId,
+      scope,
+      signal: this.explainController.signal,
+      selection: trimmed,
+      sentence: current.source,
+      sentenceTranslation:
+        state.kind === 'done' || sentences[index + 1]?.target ? current.target : '',
+      before: sentences.slice(Math.max(0, index - 2), index).map((s) => s.source),
+      after: sentences.slice(index + 1, index + 3).map((s) => s.source),
+      direction: state.direction,
     }
   }
 
-  restoresCancelledDraft(edit: { id: number; sentenceId: string; submission: number }) {
-    return (
-      edit.id === this.state.generation && this.submissions.get(edit.sentenceId) === edit.submission
-    )
+  sentenceTranslation(generation: number, sentenceId: string): string {
+    if (generation !== this.state.generation) return ''
+    const display = this.display()
+    if (!('lines' in display)) return ''
+    for (const line of display.lines) {
+      const match = line.sentences.find((s) => s.id === sentenceId)
+      if (match) return match.target
+    }
+    return ''
   }
 
-  undo(request: IPCRequest<typeof channels.undo>) {
-    if (this.apply({ kind: 'undo', ...request })) this.submissions.delete(request.sentenceId)
+  completeExplain(
+    request: { id: number; cardId: string; scope: ExplanationScope; signal: AbortSignal },
+    result: ParsedExplanation & {
+      sentenceId: string
+      selection: string
+      studyItemId: string
+    },
+  ) {
+    if (request.id !== this.state.generation || request.signal.aborted) return false
+    return this.apply({
+      kind: 'explain-done',
+      generation: request.id,
+      id: request.cardId,
+      card: { id: request.cardId, scope: request.scope, status: 'ready', ...result },
+    })
   }
 
-  editFailed(sentenceId: string) {
-    const state = this.state
-    return (
-      'lines' in state &&
-      state.lines.some((line) =>
-        line.sentences.some((s) => s.id === sentenceId && s.work?.kind === 'error'),
-      )
-    )
+  failExplain(request: { id: number; cardId: string; signal: AbortSignal }, message: string) {
+    if (request.id !== this.state.generation || request.signal.aborted) return false
+    return this.apply({
+      kind: 'explain-error',
+      generation: request.id,
+      id: request.cardId,
+      message,
+    })
+  }
+
+  removeExplanation(args: { generation?: number; studyItemId?: string; cardId?: string }) {
+    const generation = args.generation ?? this.state.generation
+    return this.apply({
+      kind: 'explain-remove',
+      generation,
+      ...(args.studyItemId !== undefined ? { studyItemId: args.studyItemId } : {}),
+      ...(args.cardId !== undefined ? { cardId: args.cardId } : {}),
+    })
   }
 
   display(): TranslationDisplay {
@@ -126,20 +198,7 @@ export class TranslationState {
           : readDocument(state, false)
       this.cachedDisplay = {
         ...view,
-        lines: lines.map((line) => ({
-          ...line,
-          sentences: line.sentences.map(({ undo, work, ...pair }) => {
-            const status =
-              work?.kind === 'translating'
-                ? { ...work, text: refusal.startsWith(work.text.trim()) ? '' : work.text.trim() }
-                : work
-            return {
-              ...pair,
-              ...(status && { work: status }),
-              ...(undo && { undoSide: undo.side }),
-            }
-          }),
-        })),
+        lines,
         columns: { source: joinLines(lines, (sentence) => sentence.source.trim()), target },
         revision: this.revision,
       }

@@ -8,8 +8,11 @@ import type {
   ShortcutStatus,
 } from './settings'
 import type { TranslationDisplay } from './session'
+import type { StudySummary } from './study'
+
 export type ChatGPTModel = { slug: string; name: string }
 export type ChatGPTResult<T> = { ok: true; value: T } | { ok: false; message: string }
+export type StudyActionResult = { ok: boolean; message: string }
 export type AppSettings = {
   settings: Settings
   keys: KeyAvailability
@@ -17,6 +20,7 @@ export type AppSettings = {
   loginItemPending: boolean
   permissions: Permissions
   shortcuts: ShortcutStatus
+  study: StudySummary
 }
 export type AppSnapshot = AppSettings & { translation: TranslationDisplay }
 export const channels = {
@@ -29,11 +33,15 @@ export const channels = {
   forget: 'chatgpt:forget',
   models: 'chatgpt:models',
   start: 'translation:start',
+  startRead: 'translation:start-read',
+  mode: 'translation:mode',
+  inspect: 'study:inspect',
   display: 'translation:display',
   abort: 'translation:abort',
   copy: 'translation:copy',
-  sentence: 'translation:sentence',
-  undo: 'translation:undo',
+  explain: 'study:explain',
+  removeStudy: 'study:remove',
+  studyAction: 'study:action',
   permissions: 'permissions:open',
   link: 'link:open',
   selection: 'selection:reply',
@@ -49,7 +57,7 @@ type Replies = {
   [channels.forget]: ChatGPTResult<boolean>
   [channels.models]: ChatGPTResult<ChatGPTModel[]>
   [channels.display]: TranslationDisplay
-  [channels.sentence]: 'restore-draft' | void
+  [channels.studyAction]: StudyActionResult
 }
 export type RequestChannel = Exclude<
   (typeof channels)[keyof typeof channels],
@@ -61,6 +69,7 @@ export type AppEvent =
   | { kind: 'translation'; display: TranslationDisplay }
   | { kind: 'translationPending'; revision: number }
   | { kind: 'settings' }
+  | { kind: 'study'; study: StudySummary }
   | { kind: 'chatgptAccounts'; accounts: ChatGPTAccount[] }
   | { kind: 'copied' }
   | { kind: 'focusInput' }
@@ -80,11 +89,15 @@ export type Bridge = {
   forgetChatGPT: BridgeMethod<typeof channels.forget>
   chatGPTModels: BridgeMethod<typeof channels.models>
   startTranslation: BridgeMethod<typeof channels.start>
+  startReading: BridgeMethod<typeof channels.startRead>
+  setTranslationMode: BridgeMethod<typeof channels.mode>
+  selectInspection: BridgeMethod<typeof channels.inspect>
   getTranslationDisplay: BridgeMethod<typeof channels.display>
   abortTranslation: BridgeMethod<typeof channels.abort>
   copyTranslation: BridgeMethod<typeof channels.copy>
-  translateSentence: BridgeMethod<typeof channels.sentence>
-  undoSentence: BridgeMethod<typeof channels.undo>
+  explainSelection: BridgeMethod<typeof channels.explain>
+  removeStudyItem: BridgeMethod<typeof channels.removeStudy>
+  runStudyAction: BridgeMethod<typeof channels.studyAction>
   openPermissions: BridgeMethod<typeof channels.permissions>
   openLink: BridgeMethod<typeof channels.link>
   replySelection: BridgeMethod<typeof channels.selection>
