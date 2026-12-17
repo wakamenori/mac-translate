@@ -1,14 +1,16 @@
+import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 import type { ChatGPTSelection } from '../shared/settings'
 import { modelSlugSchema } from '../shared/settings-schema'
 import { readSSE } from '../shared/sse'
 import { ChatGPTAuthError } from './chatgpt-oauth'
-import { ChatGPTSocket } from './chatgpt-socket'
+import { ChatGPTSocket, socketEndpoint } from './chatgpt-socket'
 import { ProviderError, type Fetcher, type ProviderHooks, type TranslationInput } from './provider'
 
 const socketModel = 'gpt-6-luna'
 const warmInterval = 30_000
 const api = 'https://api.openai.com/v1'
+const responsesEndpoint = api + '/responses'
 const catalog = z.object({ models: z.array(z.unknown()) })
 const listedModel = z.object({
   slug: modelSlugSchema,
@@ -129,8 +131,26 @@ export class ChatGPTProvider {
   constructor(
     private readonly accessToken: (accountId: string, signal: AbortSignal) => Promise<string>,
     private readonly request: Fetcher,
-    private readonly socket: Pick<ChatGPTSocket, 'warm' | 'close' | 'run'> = new ChatGPTSocket(),
+    private readonly resolveProxy: (url: string) => Promise<string>,
+    private readonly socket: Pick<
+      ChatGPTSocket,
+      'warm' | 'close' | 'retire' | 'run'
+    > = new ChatGPTSocket(),
   ) {}
+
+  // Node ws bypasses Chromium's proxy stack. PAC rules can differ by scheme.
+  private async directRoute(signal: AbortSignal) {
+    const routes = Promise.all([
+      this.resolveProxy(responsesEndpoint),
+      this.resolveProxy(socketEndpoint),
+    ])
+    const direct = await Promise.race([
+      routes.then((values) => values.every((value) => value === 'DIRECT')),
+      delay(1000, false, { signal, ref: false }),
+    ]).catch(() => false)
+    if (!direct && !signal.aborted) this.socket.retire()
+    return direct
+  }
 
   async warm(selection: ChatGPTSelection) {
     if (selection.model !== socketModel) return
@@ -147,7 +167,9 @@ export class ChatGPTProvider {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)])
     try {
       const token = await this.accessToken(accountId, signal)
-      if (!signal.aborted) this.socket.warm(accountId, token)
+      if (signal.aborted) return
+      const direct = await this.directRoute(signal)
+      if (direct && !signal.aborted) this.socket.warm(accountId, token)
     } catch (error) {
       if (!signal.aborted && error instanceof ChatGPTAuthError && error.code !== 'network')
         this.close()
@@ -188,15 +210,17 @@ export class ChatGPTProvider {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(45000)])
     const token = await this.accessToken(accountId, deadline)
     deadline.throwIfAborted()
+    const luna = model === socketModel
+    const useSocket = luna && (await this.directRoute(deadline))
+    deadline.throwIfAborted()
     hooks.meta({ model, fallback: false })
     hooks.mark('requestSent', model)
-    const useSocket = model === socketModel
     const body = {
       model,
       instructions: system,
       input: [{ role: 'user', content: input }],
       store: false,
-      ...(useSocket && { reasoning: { effort: 'none' } }),
+      ...(luna && { reasoning: { effort: 'none' } }),
     }
 
     const receive = createResponseHandler(model, hooks, deadline)
@@ -206,7 +230,7 @@ export class ChatGPTProvider {
       deadline.throwIfAborted()
     }
 
-    const response = await this.request(api + '/responses', {
+    const response = await this.request(responsesEndpoint, {
       method: 'POST',
       redirect: 'error',
       signal: deadline,

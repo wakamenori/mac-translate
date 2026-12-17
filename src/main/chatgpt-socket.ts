@@ -1,7 +1,7 @@
 import WebSocket from 'ws'
 import { ProviderError } from './provider'
 
-const endpoint = 'wss://api.openai.com/v1/responses'
+export const socketEndpoint = 'wss://api.openai.com/v1/responses'
 // Cancelling a response costs its socket, so a spare keeps the next request off the handshake.
 const maxConnections = 2
 // The server cuts a socket at 60 minutes, even in the middle of a response.
@@ -22,6 +22,7 @@ type Connection = {
   token: string
   socket: WebSocket
   createdAt: number
+  retiring?: boolean
   request?: SocketRequest
   heartbeat?: NodeJS.Timeout
   pongDeadline?: NodeJS.Timeout
@@ -31,12 +32,20 @@ export class ChatGPTSocket {
   private readonly connections = new Set<Connection>()
 
   constructor(
-    private readonly url = endpoint,
+    private readonly url = socketEndpoint,
     private readonly handshakeTimeout = 5000,
   ) {}
 
   warm(accountId: string, token: string) {
     this.acquire(accountId, token)
+  }
+
+  // Stop direct traffic on a route change, but let already sent responses finish.
+  retire() {
+    for (const connection of this.connections) {
+      if (connection.request?.sent) connection.retiring = true
+      else this.discard(connection)
+    }
   }
 
   close() {
@@ -138,6 +147,7 @@ export class ChatGPTSocket {
     }
     delete connection.request
     request.resolve(true)
+    if (connection.retiring) this.discard(connection)
   }
 
   private discard(connection: Connection, error?: unknown) {

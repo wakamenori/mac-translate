@@ -344,3 +344,15 @@ it('resolves false when the handshake is refused, redirected or never answered',
   }
   expect(target.peers).toHaveLength(0)
 })
+
+it('retires the spare without interrupting a response after a proxy change', async () => {
+  const { client, run, received, peers } = await fixture()
+  const first = run()
+  const peer = await received(0)
+  await vi.waitFor(() => expect(peers).toHaveLength(2))
+  client.retire()
+  await vi.waitFor(() => expect(peers[1]?.closed).toBe(true))
+  peer.socket.send(completed)
+  expect(await first).toBe(true)
+  await vi.waitFor(() => expect(peer.closed).toBe(true))
+})

@@ -822,7 +822,11 @@ async function main() {
     (url) => shell.openExternal(url),
     (accounts) => emit({ kind: 'chatgptAccounts', accounts }),
   )
-  chatgpt = new ChatGPTProvider((id, signal) => auth().accessToken(id, signal), request)
+  chatgpt = new ChatGPTProvider(
+    (id, signal) => auth().accessToken(id, signal),
+    request,
+    (url) => electronSession.defaultSession.resolveProxy(url),
+  )
   provider = new ProviderService(
     (p) => store.key(p),
     request,

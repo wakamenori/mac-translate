@@ -17,12 +17,14 @@ const luna = { ...choice, model: 'gpt-6-luna' }
 function fixture(model: string = choice.model) {
   const request = vi.fn<Fetcher>()
   const token = vi.fn(async (_id: string, _signal: AbortSignal) => 'fake-plan-token')
+  const resolveProxy = vi.fn(async (_url: string) => 'DIRECT')
   const socket = {
     warm: vi.fn<ChatGPTSocket['warm']>(),
     close: vi.fn<ChatGPTSocket['close']>(),
+    retire: vi.fn<ChatGPTSocket['retire']>(),
     run: vi.fn<ChatGPTSocket['run']>(),
   }
-  const service = new ChatGPTProvider(token, request, socket)
+  const service = new ChatGPTProvider(token, request, resolveProxy, socket)
   onTestFinished(() => {
     service.close()
     vi.useRealTimers()
@@ -43,7 +45,7 @@ function fixture(model: string = choice.model) {
         hooks,
       },
     )
-  return { service, translate, request, token, hooks, controller, socket }
+  return { service, translate, request, token, hooks, controller, socket, resolveProxy }
 }
 
 it('offers only listed models in account order and uses the selected account for each lookup', async () => {
@@ -68,7 +70,7 @@ it('offers only listed models in account order and uses the selected account for
 })
 
 it('sends the selected model, streams translated UTF-8 only and waits for response.completed', async () => {
-  const { request, hooks, translate, token } = fixture()
+  const { request, hooks, translate, token, resolveProxy } = fixture()
   const stream = new TransformStream<Uint8Array>()
   const writer = stream.writable.getWriter()
   request.mockResolvedValueOnce(new Response(stream.readable))
@@ -83,6 +85,7 @@ it('sends the selected model, streams translated UTF-8 only and waits for respon
   await vi.waitFor(() => expect(hooks.text.mock.calls).toEqual([['[s1] 訳文']]))
   await writer.write(encoder.encode(complete))
   await done
+  expect(resolveProxy).not.toHaveBeenCalled()
   expect(token.mock.calls[0]?.[0]).toBe('work')
   expect(request).toHaveBeenCalledTimes(1)
   const [url, init] = request.mock.calls[0] ?? []
@@ -299,4 +302,57 @@ it('recovers from an offline warmup and never restarts a previous account', asyn
   await service.warm(choice)
   await vi.advanceTimersByTimeAsync(60_000)
   expect(token).toHaveBeenCalledTimes(4)
+})
+
+it.each([
+  ['wss', 'PROXY proxy.example:3128; DIRECT'],
+  ['https', 'SOCKS5 proxy.example:1080'],
+  ['wss', ''],
+])('uses session HTTP without opening sockets when %s resolves to %j', async (scheme, route) => {
+  const { service, translate, resolveProxy, socket, request } = fixture(luna.model)
+  resolveProxy.mockImplementation(async (url) =>
+    url === scheme + '://api.openai.com/v1/responses' ? route : 'DIRECT',
+  )
+  request.mockResolvedValue(new Response(delta + complete))
+  await service.warm(luna)
+  await translate()
+  expect(socket.warm).not.toHaveBeenCalled()
+  expect(socket.run).not.toHaveBeenCalled()
+  expect(request).toHaveBeenCalledTimes(1)
+  const [url, init] = request.mock.calls[0] ?? []
+  expect(url).toBe('https://api.openai.com/v1/responses')
+  assert.ok(typeof init?.body === 'string')
+  expect(JSON.parse(init.body)).toMatchObject({ reasoning: { effort: 'none' }, stream: true })
+})
+
+it('rechecks the route after warming and falls back on proxy lookup failure', async () => {
+  const { service, translate, resolveProxy, socket, request } = fixture(luna.model)
+  await service.warm(luna)
+  expect(socket.warm).toHaveBeenCalledOnce()
+  resolveProxy.mockRejectedValue(new Error('PAC unavailable'))
+  request.mockResolvedValue(new Response(delta + complete))
+  await translate()
+  expect(socket.retire).toHaveBeenCalledOnce()
+  expect(socket.run).not.toHaveBeenCalled()
+  expect(request).toHaveBeenCalledOnce()
+})
+
+it('honors cancellation during proxy resolution', async () => {
+  const { translate, resolveProxy, controller, socket, request } = fixture(luna.model)
+  resolveProxy.mockImplementation(async () => {
+    controller.abort()
+    return 'DIRECT'
+  })
+  await expect(translate()).rejects.toMatchObject({ name: 'AbortError' })
+  expect(socket.run).not.toHaveBeenCalled()
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('uses HTTP when proxy resolution stalls', async () => {
+  const { translate, resolveProxy, socket, request } = fixture(luna.model)
+  resolveProxy.mockReturnValue(new Promise(() => {}))
+  request.mockResolvedValue(new Response(delta + complete))
+  await translate()
+  expect(socket.run).not.toHaveBeenCalled()
+  expect(request).toHaveBeenCalledOnce()
 })
