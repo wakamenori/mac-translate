@@ -331,12 +331,16 @@ function auth() {
 }
 
 function warmAPI() {
-  if (store.get().translation.kind === 'api') provider.warm()
+  const method = store.get().translation
+  if (method.kind === 'api') provider.warm()
+  else void chatgpt.warm(method).catch(() => {})
 }
 
 function requestTranslation(job: TranslationInput) {
   const method = store.get().translation
-  return method.kind === 'chatgpt' ? chatgpt.translate(method, job) : provider.translate(job)
+  if (method.kind === 'chatgpt') return chatgpt.translate(method, job)
+  provider.warm()
+  return provider.translate(job)
 }
 
 async function chatgptResult<T>(run: () => Promise<T>): Promise<ChatGPTResult<T>> {
@@ -374,7 +378,6 @@ async function translate(
     finish('empty', current)
     return
   }
-  warmAPI()
   const system = buildPrompt(input, start.direction)
   current.inputChars = input.length
   try {
@@ -458,7 +461,6 @@ async function copyText(side: Side = 'target') {
 async function explainSelection(request: IPCRequest<typeof channels.explain>) {
   const job = translation.beginExplain(request.generation, request.sentenceId, request.selection)
   if (!job) return
-  warmAPI()
   const prompt = buildExplainPrompt(job)
   let raw = ''
   try {
@@ -606,7 +608,10 @@ function setupIPC() {
   handleRequest(channels.signOut, (id) =>
     chatgptResult(() => {
       const method = store.get().translation
-      if (method.kind === 'chatgpt' && method.accountId === id) abort()
+      if (method.kind === 'chatgpt' && method.accountId === id) {
+        abort()
+        chatgpt.close()
+      }
       return auth().signOut(id)
     }),
   )
@@ -624,7 +629,11 @@ function setupIPC() {
     } catch {
       throw new Error(settingsSaveError)
     }
-    if (!sameTranslation(previous, store.get().translation)) abort()
+    if (!sameTranslation(previous, store.get().translation)) {
+      abort()
+      chatgpt.close()
+      warmAPI()
+    }
     syncLoginItem()
     nativeTheme.themeSource = store.get().appearance
     refreshShortcuts()
@@ -819,6 +828,7 @@ async function main() {
     request,
     (url) => electronSession.defaultSession.preconnect({ url, numSockets: 1 }),
   )
+  if (store.get().translation.kind === 'chatgpt') warmAPI()
   await createWindow()
   refreshShortcuts()
   Menu.setApplicationMenu(
@@ -876,7 +886,9 @@ async function main() {
       },
     ]),
   )
+  powerMonitor.on('suspend', () => chatgpt.close())
   powerMonitor.on('resume', () => {
+    warmAPI()
     refreshShortcuts(true)
     ensureOnScreen()
   })
@@ -896,6 +908,7 @@ app.on('before-quit', (event) => {
   endShortcutRecording()
   chatgptAuth?.cancel()
   abort()
+  chatgpt?.close()
   globalShortcut.unregisterAll()
   if (window && !window.isDestroyed()) saveWindowBounds()
   helper?.stop()

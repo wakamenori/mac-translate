@@ -53,7 +53,10 @@ export class ProviderError extends Error {
 export type ProviderHooks = {
   meta: (meta: Meta) => void
   text: (text: string) => void
-  mark: (event: 'requestSent' | 'responseHeaders' | 'firstToken', model: string) => void
+  mark: (
+    event: 'requestSent' | 'responseHeaders' | 'socketFirstEvent' | 'firstToken',
+    model: string,
+  ) => void
 }
 export type TranslationInput = {
   input: string
