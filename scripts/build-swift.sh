@@ -3,9 +3,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 echo "Running YakusuCore tests..."
-swift test --package-path swift \
-  -Xswiftc -load-plugin-library \
-  -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib
+DEV_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
+TESTING_ARGS=()
+for candidate in \
+  "$DEV_DIR/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib" \
+  "$DEV_DIR/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib"; do
+  if [ -f "$candidate" ]; then
+    TESTING_ARGS=(-Xswiftc -load-plugin-library -Xswiftc "$candidate")
+    break
+  fi
+done
+swift test --package-path swift "${TESTING_ARGS[@]}"
 
 echo "Building release binary..."
 swift build --package-path swift -c release

@@ -52,17 +52,20 @@ echo "==> 2. swift-format lint (--strict)"
 xcrun swift-format lint --configuration swift/.swift-format --strict -r swift/Sources swift/Tests
 
 echo "==> 3. Swift 6 strict tests + release build (-warnings-as-errors)"
-DEV_DIR=$(xcode-select -p)
-TESTING_PLUGIN="$DEV_DIR/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib"
-if [ ! -f "$TESTING_PLUGIN" ]; then
-  echo "FAIL [toolchain]: Testing macro plugin not found at $TESTING_PLUGIN"
-  exit 1
-fi
+DEV_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
+TESTING_ARGS=()
+for candidate in \
+  "$DEV_DIR/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib" \
+  "$DEV_DIR/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib"; do
+  if [ -f "$candidate" ]; then
+    TESTING_ARGS=(-Xswiftc -load-plugin-library -Xswiftc "$candidate")
+    break
+  fi
+done
 
 swift test --package-path swift \
   -Xswiftc -warnings-as-errors \
-  -Xswiftc -load-plugin-library \
-  -Xswiftc "$TESTING_PLUGIN"
+  "${TESTING_ARGS[@]}"
 
 swift build --package-path swift -c release -Xswiftc -warnings-as-errors
 
