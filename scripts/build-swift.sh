@@ -60,12 +60,15 @@ PLIST
 
 KEYCHAIN="$PWD/.signing/yakusu.keychain-db"
 PASS_FILE="$PWD/.signing/pass"
-if [ -f "$KEYCHAIN" ] && [ -f "$PASS_FILE" ]; then
+if [ -n "${YAKUSU_SIGN_IDENTITY:-}" ]; then
+  echo "Signing with Developer ID + Hardened Runtime: $YAKUSU_SIGN_IDENTITY"
+  codesign --force --deep --options runtime --timestamp --sign "$YAKUSU_SIGN_IDENTITY" "$APP"
+elif [ -f "$KEYCHAIN" ] && [ -f "$PASS_FILE" ]; then
   security unlock-keychain -p "$(cat "$PASS_FILE")" "$KEYCHAIN"
   HASH=$(security find-certificate -c "Yakusu Local Signing" -Z "$KEYCHAIN" | awk '/SHA-1/ { print $NF }')
-  codesign --force --deep --sign "$HASH" --keychain "$KEYCHAIN" "$APP"
+  codesign --force --deep --options runtime --sign "$HASH" --keychain "$KEYCHAIN" "$APP"
 else
-  codesign --force --deep --sign - "$APP"
+  codesign --force --deep --options runtime --sign - "$APP"
 fi
 
 codesign --verify --deep --strict "$APP"

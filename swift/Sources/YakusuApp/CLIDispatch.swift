@@ -49,7 +49,11 @@ enum CLIDispatch {
       exit(1)
     }
     let keys = EnvLoader.loadKeys(from: content, environment: [:])
-    let store = SettingsStore(directoryURL: AppModel.defaultAppSupportDir())
+    let dataDir = AppModel.defaultAppSupportDir()
+    let store = SettingsStore(
+      directoryURL: dataDir,
+      secretStore: AppModel.makeDefaultSecretStore(directory: dataDir)
+    )
     var imported: [String] = []
     for provider in APIProvider.allCases {
       if let value = keys[provider], !value.isEmpty {

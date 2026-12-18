@@ -115,7 +115,7 @@ struct BilingualView: View {
 
         let lines = model.session.lines
         ForEach(Array(lines.enumerated()), id: \.offset) { lineIndex, line in
-          let topGap: CGFloat = (lineIndex > 0 && line.before == .blank) ? 14 : 0
+          let topGap: CGFloat = (lineIndex > 0 && line.before == .blank) ? 16 : 0
           VStack(alignment: .leading, spacing: 0) {
             ForEach(line.sentences) { pair in
               HStack(alignment: .top, spacing: 28) {
@@ -141,10 +141,7 @@ struct BilingualView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
               }
-              .padding(.vertical, 14)
-              .overlay(alignment: .bottom) {
-                Rectangle().fill(theme.line).frame(height: 1)
-              }
+              .padding(.vertical, 8)
             }
           }
           .padding(.top, topGap)

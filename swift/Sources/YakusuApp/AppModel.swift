@@ -50,12 +50,26 @@ final class AppModel {
     translationTransport: (any TranslationTransport)? = nil
   ) {
     let appSupportDir = Self.defaultAppSupportDir()
-    let store = settingsStore ?? Self.makeDefaultSettingsStore()
+    let sharedSecretStore: (any SecretStore)? =
+      (settingsStore == nil || chatGPTAuthStore == nil)
+      ? Self.makeDefaultSecretStore(directory: appSupportDir)
+      : nil
+    let store =
+      settingsStore
+      ?? Self.makeDefaultSettingsStore(
+        directory: appSupportDir,
+        secretStore: sharedSecretStore
+      )
     let resolvedStudyStore =
       studyStore ?? StudyStore(baseDir: appSupportDir.appendingPathComponent("study"))
     self.settingsStore = store
     self.studyStore = resolvedStudyStore
-    self.chatGPTAuthStore = chatGPTAuthStore ?? ChatGPTAuthStore(directory: appSupportDir)
+    self.chatGPTAuthStore =
+      chatGPTAuthStore
+      ?? ChatGPTAuthStore(
+        directory: appSupportDir,
+        secrets: sharedSecretStore ?? Self.makeDefaultSecretStore(directory: appSupportDir)
+      )
     self.chatGPTSocketPool = chatGPTSocketPool
     self.apiTransport = ProviderService(keyLookup: { provider in store.apiKeyLookup(for: provider) }
     )

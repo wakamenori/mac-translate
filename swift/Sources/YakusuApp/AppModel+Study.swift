@@ -11,8 +11,20 @@ extension AppModel {
     return appSupport.appendingPathComponent("Yakusu", isDirectory: true)
   }
 
-  static func makeDefaultSettingsStore() -> SettingsStore {
-    let dataDir = defaultAppSupportDir()
+  nonisolated static func makeDefaultSecretStore(
+    directory: URL = defaultAppSupportDir()
+  ) -> any SecretStore {
+    EncryptedVaultSecretStore(
+      vaultURL: directory.appendingPathComponent("secrets.vault.json"),
+      keyStore: KeychainSecretStore(service: "local.yakusu.native"),
+      legacyStore: KeychainSecretStore(service: "local.yakusu.native")
+    )
+  }
+
+  static func makeDefaultSettingsStore(
+    directory: URL = defaultAppSupportDir(),
+    secretStore: (any SecretStore)? = nil
+  ) -> SettingsStore {
     let env = ProcessInfo.processInfo.environment
     let envKeys: [APIProvider: String]
     if env["YAKUSU_LOAD_ENV"] == "1" {
@@ -22,7 +34,11 @@ extension AppModel {
     } else {
       envKeys = EnvLoader.loadKeys(from: "", environment: env)
     }
-    return SettingsStore(directoryURL: dataDir, envKeys: envKeys)
+    return SettingsStore(
+      directoryURL: directory,
+      secretStore: secretStore ?? makeDefaultSecretStore(directory: directory),
+      envKeys: envKeys
+    )
   }
 
   func refreshStudySummary() {
