@@ -26,6 +26,7 @@ public final class StudyStore: Sendable {
   public let reviewsURL: URL
   public let legacyReviewsURL: URL
   public let logURL: URL
+  public let lockURL: URL
 
   private let lock = Mutex(())
 
@@ -35,6 +36,7 @@ public final class StudyStore: Sendable {
     self.reviewsURL = baseDir.appendingPathComponent("reviews.sqlite")
     self.legacyReviewsURL = baseDir.appendingPathComponent("reviews.json")
     self.logURL = baseDir.appendingPathComponent("study-log.md")
+    self.lockURL = baseDir.appendingPathComponent(".study.lock")
   }
 
   public convenience init(baseDirPath: String) {
@@ -62,33 +64,45 @@ public final class StudyStore: Sendable {
 
   public func recordCapture(_ capture: StudyCapture) throws -> StudyItem {
     try lock.withLock { _ in
-      var captures = try readCapturesUnlocked()
-      captures.append(capture)
-      try writeCapturesUnlocked(captures)
-      let items = try updateLogUnlocked(appending: nil)
-      guard let added = items.first(where: { $0.id == capture.id }) else {
-        throw StudyStoreError.captureMissingAfterMerge
+      try withInterprocessLock {
+        var captures = try readCapturesUnlocked()
+        captures.append(capture)
+        try writeCapturesUnlocked(captures)
+        if let items = try? updateLogUnlocked(appending: nil),
+          let added = items.first(where: { $0.id == capture.id })
+        {
+          return added
+        }
+        return StudyItem(
+          id: capture.id, createdAt: capture.createdAt, selection: capture.selection,
+          sentence: capture.sentence, sentenceTranslation: capture.sentenceTranslation,
+          contextBefore: capture.contextBefore, contextAfter: capture.contextAfter,
+          meaning: capture.meaning, canonical: capture.canonical, category: capture.category,
+          explanation: capture.explanation, status: .learning, reviewCount: 0, solvedCount: 0,
+          lastReviewedAt: nil, lastOutcome: nil
+        )
       }
-      return added
     }
   }
 
   public func undoCapture(id: String) throws -> Bool {
     try lock.withLock { _ in
-      let captures = try readCapturesUnlocked()
-      let timestamp = StudyLogic.isoTimestamp()
-      var updated = false
-      let next = captures.map { capture -> StudyCapture in
-        guard capture.id == id, capture.deletedAt == nil else { return capture }
-        updated = true
-        var copy = capture
-        copy.deletedAt = timestamp
-        return copy
+      try withInterprocessLock {
+        let captures = try readCapturesUnlocked()
+        let timestamp = StudyLogic.isoTimestamp()
+        var updated = false
+        let next = captures.map { capture -> StudyCapture in
+          guard capture.id == id, capture.deletedAt == nil else { return capture }
+          updated = true
+          var copy = capture
+          copy.deletedAt = timestamp
+          return copy
+        }
+        guard updated else { return false }
+        try writeCapturesUnlocked(next)
+        _ = try? updateLogUnlocked(appending: nil)
+        return true
       }
-      guard updated else { return false }
-      try writeCapturesUnlocked(next)
-      _ = try updateLogUnlocked(appending: nil)
-      return true
     }
   }
 
@@ -117,6 +131,27 @@ public final class StudyStore: Sendable {
   }
 
   // MARK: - Private Unlocked Helpers
+
+  private func withInterprocessLock<T>(_ body: () throws -> T) throws -> T {
+    try FileManager.default.createDirectory(
+      at: baseDir,
+      withIntermediateDirectories: true,
+      attributes: [.posixPermissions: 0o700]
+    )
+    let fd = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else {
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    defer {
+      _ = flock(fd, LOCK_UN)
+      _ = close(fd)
+    }
+    while flock(fd, LOCK_EX) != 0 {
+      if errno == EINTR { continue }
+      throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+    }
+    return try body()
+  }
 
   private func listItemsUnlocked() throws -> [StudyItem] {
     let captures = try readCapturesUnlocked()

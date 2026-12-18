@@ -140,15 +140,12 @@ final class SelectionCapture: Sendable {
 
     let postCopy: () -> Void
     do {
-      postCopy = try prepareCopyEvents()
+      postCopy = try prepareCopyEvents(targetPID: expectedPID)
     } catch {
       return .failure(error)
     }
 
-    let stillFrontmost = DispatchQueue.main.sync {
-      NSWorkspace.shared.frontmostApplication?.processIdentifier == expectedPID
-    }
-    guard stillFrontmost else {
+    guard currentFrontmostPID() == expectedPID else {
       return .failure(.focusChanged)
     }
     guard board.changeCount == initialCount else {
@@ -166,6 +163,9 @@ final class SelectionCapture: Sendable {
     }
     guard copiedCount != initialCount else {
       return .failure(.notChanged)
+    }
+    guard currentFrontmostPID() == expectedPID else {
+      return .failure(.focusChanged)
     }
     guard board.changeCount == copiedCount else {
       return .failure(.changedWhileReading)
@@ -194,7 +194,13 @@ final class SelectionCapture: Sendable {
     return result
   }
 
-  private static func prepareCopyEvents() throws(CaptureFailure) -> () -> Void {
+  private static func currentFrontmostPID() -> pid_t? {
+    DispatchQueue.main.sync {
+      NSWorkspace.shared.frontmostApplication?.processIdentifier
+    }
+  }
+
+  private static func prepareCopyEvents(targetPID: pid_t) throws(CaptureFailure) -> () -> Void {
     let deadline = ContinuousClock.now + .seconds(1)
     let blocked: CGEventFlags = [.maskAlternate, .maskShift, .maskControl]
     while !CGEventSource.flagsState(.combinedSessionState).intersection(blocked).isEmpty {
@@ -205,7 +211,6 @@ final class SelectionCapture: Sendable {
     }
 
     let source = CGEventSource(stateID: .privateState)
-    let flagsBefore = CGEventSource.flagsState(.combinedSessionState)
     guard
       let down = CGEvent(keyboardEventSource: source, virtualKey: 8, keyDown: true),
       let up = CGEvent(keyboardEventSource: source, virtualKey: 8, keyDown: false)
@@ -219,14 +224,8 @@ final class SelectionCapture: Sendable {
     }
 
     return {
-      down.post(tap: .cghidEventTap)
-      up.post(tap: .cghidEventTap)
-      if let restore = CGEvent(source: source) {
-        restore.type = .flagsChanged
-        restore.flags = flagsBefore
-        restore.setIntegerValueField(.eventSourceUserData, value: eventSignature)
-        restore.post(tap: .cghidEventTap)
-      }
+      down.postToPid(targetPID)
+      up.postToPid(targetPID)
     }
   }
 }

@@ -89,6 +89,7 @@ public actor ChatGPTAuthStore {
   ) async throws -> ChatGPTAccount {
     try load()
     let target = try accountId.map { try requireUnlockedRegistration(id: $0) }
+    let targetEpoch = target.map { signOutEpochs[$0.id, default: 0] }
     let resolvedHostId = try ensureHostId()
     _ = try await oauth.signingKeys()
 
@@ -100,6 +101,13 @@ public actor ChatGPTAuthStore {
       exchange.idToken, clientId: clientId, expectedNonce: nonce
     )
     if let target, target.subject != claims.subject { throw ChatGPTAuthError.auth }
+
+    do { try Task.checkCancellation() } catch { throw ChatGPTAuthError.cancelled }
+    if let target {
+      let exists = entries.contains(where: { $0.id == target.id })
+      let epochMatches = signOutEpochs[target.id, default: 0] == targetEpoch
+      guard exists, epochMatches else { throw ChatGPTAuthError.cancelled }
+    }
 
     let id = target?.id ?? UUID().uuidString.lowercased()
     let reg = ChatGPTRegistrationSecret(
@@ -190,18 +198,16 @@ public actor ChatGPTAuthStore {
     guard var reg = entries[idx].registration else { throw ChatGPTAuthError.storage }
     let refreshToken: String? =
       if case .active(_, let session) = reg.credentials { session?.refreshToken } else { nil }
+    let clientId = reg.clientId
     let existingUnsaved = entries[idx].unsavedSignOut
     reg.credentials = .signedOut
-    entries[idx].registration = reg
+    try saveSecretAndUpdate(reg, signOutFallback: existingUnsaved ?? .unconfirmed)
+    if let hostId { try persistence.writeIndex(hostId: hostId, entries: entries) }
 
-    let revocation: ChatGPTRevocation =
-      if let refreshToken, !refreshToken.isEmpty {
-        await oauth.revoke(clientId: reg.clientId, refreshToken: refreshToken)
-      } else {
-        existingUnsaved ?? .confirmed
-      }
-    try saveSecretAndUpdate(reg, signOutFallback: revocation)
-    return revocation
+    if let refreshToken, !refreshToken.isEmpty {
+      return await oauth.revoke(clientId: clientId, refreshToken: refreshToken)
+    }
+    return existingUnsaved ?? .confirmed
   }
 
   private func requestGrant(

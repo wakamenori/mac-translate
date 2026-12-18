@@ -101,6 +101,34 @@ struct StudyAndMCPTests {
     }
   }
 
+  @Test(
+    "recordCapture creates 0600 .study.lock and returns durable id even when study-log.md regeneration fails"
+  )
+  func lockPermissionsAndDurableCaptureOnLogFailure() throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = StudyStore(baseDir: dir)
+    // Make study-log.md impossible to overwrite by placing a directory at its path
+    try FileManager.default.createDirectory(at: store.logURL, withIntermediateDirectories: true)
+
+    let capture = makeCapture(id: "66666666-6666-4666-8666-666666666666")
+    let item = try store.recordCapture(capture)
+    #expect(item.id == capture.id)
+
+    let attrs = try FileManager.default.attributesOfItem(atPath: store.lockURL.path)
+    let perms = try #require(attrs[.posixPermissions] as? NSNumber)
+    #expect(perms.intValue & 0o777 == 0o600)
+
+    let rawCaptures = try String(contentsOf: store.capturesURL, encoding: .utf8)
+    #expect(rawCaptures.contains(capture.id))
+
+    // Undo must also succeed and persist deletedAt even if study-log.md cannot be regenerated
+    #expect(try store.undoCapture(id: capture.id) == true)
+    let afterUndo = try String(contentsOf: store.capturesURL, encoding: .utf8)
+    #expect(afterUndo.contains("\"deletedAt\""))
+  }
+
   @Test("Records reviews into reviews.sqlite and masters after 2 consecutive solved")
   func reviewMasteryAndValidation() throws {
     let dir = try makeTempDir()

@@ -179,6 +179,157 @@ struct ChatGPTTransportTests {
     }
   }
 
+  @Test("AuthStore sign-out persists signed-out state BEFORE remote revocation finishes")
+  func authStoreSignOutPersistsBeforeRevocation() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let secrets = InMemorySecretStore()
+    let revokeStarted = AsyncGate()
+    let allowRevokeFinish = AsyncGate()
+
+    let transport = ClosureHTTPDataTransport { req in
+      switch req.url?.absoluteString {
+      case ChatGPTOAuth.metadataEndpoint:
+        let json = """
+          {"issuer":"https://auth.openai.com","jwks_uri":"https://auth.openai.com/jwks","revocation_endpoint":"https://auth.openai.com/revoke"}
+          """
+        return HTTPDataResponse(statusCode: 200, data: Data(json.utf8))
+      case "https://auth.openai.com/revoke":
+        await revokeStarted.open()
+        await allowRevokeFinish.wait()
+        return HTTPDataResponse(statusCode: 500, data: Data())
+      default:
+        return HTTPDataResponse(statusCode: 404, data: Data())
+      }
+    }
+
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    try seedExpiringAccount(dir: dir, secrets: secrets, id: "acc-1", now: now)
+
+    let oauth = ChatGPTOAuth(transport: transport, now: { now }, revocationDelays: [.zero])
+    let store = ChatGPTAuthStore(directory: dir, secrets: secrets, oauth: oauth, now: { now })
+
+    let signOutTask = Task { try await store.signOut(accountId: "acc-1") }
+    await revokeStarted.wait()
+
+    // While remote revocation is still suspended, SecretStore & index must already reflect .signedOut
+    guard
+      case .found(let raw) = secrets.lookup(
+        account: ChatGPTAuthStore.secretAccountKey(for: "acc-1"))
+    else {
+      Issue.record("Expected persisted secret for acc-1")
+      return
+    }
+    let persisted = try JSONDecoder().decode(ChatGPTRegistrationSecret.self, from: Data(raw.utf8))
+    if case .signedOut = persisted.credentials {
+      // Expected
+    } else {
+      Issue.record("Expected .signedOut credentials persisted before remote revocation finishes")
+    }
+
+    // A fresh store reading from disk/Keychain must also see .signedOut immediately
+    let reopened = ChatGPTAuthStore(directory: dir, secrets: secrets, oauth: oauth, now: { now })
+    #expect(try await reopened.accounts().first?.status == .signedOut)
+
+    await allowRevokeFinish.open()
+    let revocation = try await signOutTask.value
+    #expect(revocation == .unconfirmed)
+  }
+
+  @Test("AuthStore deleting an account during in-flight re-auth does NOT resurrect it")
+  func authStoreDeleteDuringReauthDoesNotResurrect() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let secrets = InMemorySecretStore()
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    // Seed a signed-out account so removeRegistration can delete it while re-auth is in-flight
+    let index = ChatGPTAccountIndex(
+      version: 1,
+      hostId: "urn:uuid:test-host",
+      accounts: [ChatGPTAccountIndex.Item(id: "acc-1", label: "user@example.com")]
+    )
+    try AtomicFileWriter.writePrivate(
+      try JSONEncoder().encode(index),
+      to: dir.appendingPathComponent(ChatGPTAuthStore.indexFileName)
+    )
+    let reg = ChatGPTRegistrationSecret(
+      id: "acc-1",
+      clientId: "client-1",
+      subject: "sub-1",
+      email: "user@example.com",
+      label: "user@example.com",
+      credentials: .signedOut
+    )
+    try secrets.set(
+      String(decoding: try JSONEncoder().encode(reg), as: UTF8.self),
+      account: ChatGPTAuthStore.secretAccountKey(for: "acc-1")
+    )
+
+    let signer = try makeTestRSASigner(kid: "reauth-k1")
+    let jwksJSON = """
+      {"keys":[{"kty":"RSA","kid":"\(signer.kid)","alg":"RS256","use":"sig","n":"\(signer.n)","e":"\(signer.e)"}]}
+      """
+    let jwksData = Data(jwksJSON.utf8)
+    let capturedNonce = Mutex<String>("")
+
+    let transport = ClosureHTTPDataTransport { req in
+      switch req.url?.absoluteString {
+      case ChatGPTOAuth.metadataEndpoint:
+        let json = """
+          {"issuer":"https://auth.openai.com","jwks_uri":"https://auth.openai.com/jwks","revocation_endpoint":"https://auth.openai.com/revoke"}
+          """
+        return HTTPDataResponse(statusCode: 200, data: Data(json.utf8))
+      case "https://auth.openai.com/jwks":
+        return HTTPDataResponse(statusCode: 200, data: jwksData)
+      case ChatGPTOAuth.tokenEndpoint:
+        let nonce = capturedNonce.withLock { $0 }
+        let idToken = try signer.signJWT(
+          subject: "sub-1",
+          audience: "client-1",
+          nonce: nonce,
+          now: now
+        )
+        let json = """
+          {"access_token":"new-tok","refresh_token":"new-ref","id_token":"\(idToken)","token_type":"Bearer","scope":"openid profile email offline_access api.connectors.read","expires_in":3600}
+          """
+        return HTTPDataResponse(statusCode: 200, data: Data(json.utf8))
+      default:
+        return HTTPDataResponse(statusCode: 404, data: Data())
+      }
+    }
+
+    let oauth = ChatGPTOAuth(transport: transport, now: { now }, revocationDelays: [.zero])
+    let store = ChatGPTAuthStore(directory: dir, secrets: secrets, oauth: oauth, now: { now })
+
+    await #expect(throws: ChatGPTAuthError.cancelled) {
+      _ = try await store.signIn(accountId: "acc-1", timeout: .seconds(10)) { authURL in
+        let components = try #require(URLComponents(url: authURL, resolvingAgainstBaseURL: false))
+        let items = components.queryItems ?? []
+        let state = try #require(items.first(where: { $0.name == "state" })?.value)
+        let nonce = try #require(items.first(where: { $0.name == "nonce" })?.value)
+        let redirect = try #require(items.first(where: { $0.name == "redirect_uri" })?.value)
+        let port = try #require(URLComponents(string: redirect)?.port)
+        capturedNonce.withLock { $0 = nonce }
+
+        // Delete the account while browser re-auth is in-flight
+        try await store.removeRegistration(accountId: "acc-1")
+
+        let callbackResp = try await sendRawHTTP(
+          port: UInt16(port),
+          request:
+            "GET /auth/callback?state=\(state)&code=reauth-code&client_id=client-1 HTTP/1.1\r\nHost: 127.0.0.1:\(port)\r\n\r\n"
+        )
+        #expect(callbackResp.hasPrefix("HTTP/1.1 200"))
+      }
+    }
+
+    #expect(try await store.accounts().isEmpty)
+    #expect(secrets.lookup(account: ChatGPTAuthStore.secretAccountKey(for: "acc-1")) == .missing)
+  }
+
   // MARK: - Responses API SSE & Error Handling Tests
 
   @Test("ChatGPTTransport streams Responses API SSE deltas and marks hooks")
@@ -513,4 +664,92 @@ private func sendRawHTTP(port: UInt16, request: String) async throws -> String {
     }
     conn.start(queue: queue)
   }
+}
+
+private struct TestRSASigner: Sendable {
+  let kid: String
+  let n: String
+  let e: String
+  private let privateKeyDER: Data
+
+  init(kid: String, n: String, e: String, privateKeyDER: Data) {
+    self.kid = kid
+    self.n = n
+    self.e = e
+    self.privateKeyDER = privateKeyDER
+  }
+
+  func signJWT(subject: String, audience: String, nonce: String, now: Date) throws -> String {
+    let attrs: [CFString: Any] = [
+      kSecAttrKeyType: kSecAttrKeyTypeRSA,
+      kSecAttrKeyClass: kSecAttrKeyClassPrivate,
+    ]
+    var error: Unmanaged<CFError>?
+    guard
+      let key = SecKeyCreateWithData(privateKeyDER as CFData, attrs as CFDictionary, &error)
+    else {
+      throw ChatGPTAuthError.auth
+    }
+    let header = #"{"alg":"RS256","kid":"\#(kid)","typ":"JWT"}"#
+    let iat = Int(now.timeIntervalSince1970) - 10
+    let exp = Int(now.timeIntervalSince1970) + 3600
+    let payload =
+      #"{"sub":"\#(subject)","iss":"https://auth.openai.com","aud":"\#(audience)","azp":"\#(audience)","email":"user@example.com","iat":\#(iat),"exp":\#(exp),"nonce":"\#(nonce)"}"#
+    let signingInput =
+      "\(JWKSVerifier.base64URLEncode(Data(header.utf8))).\(JWKSVerifier.base64URLEncode(Data(payload.utf8)))"
+    guard
+      let sig = SecKeyCreateSignature(
+        key,
+        .rsaSignatureMessagePKCS1v15SHA256,
+        Data(signingInput.utf8) as CFData,
+        &error
+      ) as Data?
+    else {
+      throw ChatGPTAuthError.auth
+    }
+    return "\(signingInput).\(JWKSVerifier.base64URLEncode(sig))"
+  }
+}
+
+private func makeTestRSASigner(kid: String) throws -> TestRSASigner {
+  let attrs: [CFString: Any] = [
+    kSecAttrKeyType: kSecAttrKeyTypeRSA,
+    kSecAttrKeySizeInBits: 2048,
+  ]
+  var error: Unmanaged<CFError>?
+  let privateKey = try #require(SecKeyCreateRandomKey(attrs as CFDictionary, &error))
+  let privDER = try #require(SecKeyCopyExternalRepresentation(privateKey, &error) as Data?)
+  let publicKey = try #require(SecKeyCopyPublicKey(privateKey))
+  let pubDER = try #require(SecKeyCopyExternalRepresentation(publicKey, &error) as Data?)
+
+  var idx = pubDER.startIndex
+  func readLen() -> Int {
+    let first = pubDER[idx]
+    idx += 1
+    if first < 0x80 { return Int(first) }
+    let count = Int(first & 0x7f)
+    var len = 0
+    for _ in 0..<count {
+      len = (len << 8) | Int(pubDER[idx])
+      idx += 1
+    }
+    return len
+  }
+  func readInt() -> Data {
+    idx += 1  // skip 0x02 tag
+    let len = readLen()
+    let slice = pubDER[idx..<(idx + len)]
+    idx += len
+    return Data(slice.drop(while: { $0 == 0 }))
+  }
+  idx += 1  // skip 0x30 tag
+  _ = readLen()
+  let n = readInt()
+  let e = readInt()
+  return TestRSASigner(
+    kid: kid,
+    n: JWKSVerifier.base64URLEncode(n),
+    e: JWKSVerifier.base64URLEncode(e),
+    privateKeyDER: privDER
+  )
 }
