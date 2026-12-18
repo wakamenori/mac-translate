@@ -140,6 +140,20 @@ struct RootView: View {
           }
         }
 
+        if case .chatgpt = model.settings.translation {
+          HeaderPillButton(title: "使用量", theme: theme) {
+            model.openChatGPTUsage()
+          }
+        }
+
+        HeaderPillButton(
+          title: "AI復習",
+          kbd: model.studySummary.learningCount > 0 ? "\(model.studySummary.learningCount)" : nil,
+          theme: theme
+        ) {
+          model.copyAIReviewPrompt()
+        }
+
         HeaderIconButton(
           systemName: "slider.horizontal.3",
           helpText: "設定 (⌘,)",
@@ -148,7 +162,7 @@ struct RootView: View {
           if model.settingsOpen {
             model.closeSettings()
           } else {
-            model.settingsOpen = true
+            model.openSettings()
           }
         }
       }

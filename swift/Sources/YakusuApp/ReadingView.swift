@@ -26,6 +26,7 @@ struct ReadingView: View {
             lines: model.session.lines,
             selectedSentenceID: model.selectedSentenceID,
             hoveredPhrase: model.hoveredPhrase,
+            revisitHints: model.studySummary.revisitHints,
             theme: theme,
             onSelectSentence: { id in
               model.inspectSentence(id)
@@ -105,9 +106,22 @@ struct ReadingView: View {
       ?? ""
 
     VStack(alignment: .leading, spacing: 6) {
-      Text("文の訳")
-        .font(.system(size: 11, weight: .semibold))
-        .foregroundStyle(theme.muted)
+      HStack {
+        Text("文の訳")
+          .font(.system(size: 11, weight: .semibold))
+          .foregroundStyle(theme.muted)
+        Spacer()
+        if case .ready(let studyItemId, _) = card.status, !studyItemId.isEmpty {
+          Button {
+            model.undoStudyCapture(studyItemId: studyItemId, cardId: card.id)
+          } label: {
+            Text("記録を取り消す")
+              .font(.system(size: 11, weight: .medium))
+              .foregroundStyle(theme.muted)
+          }
+          .buttonStyle(.plain)
+        }
+      }
       if translationText.isEmpty && model.session.isBusy {
         Text("翻訳中…")
           .font(.system(size: 13.5))

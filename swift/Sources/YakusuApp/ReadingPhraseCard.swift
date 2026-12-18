@@ -26,6 +26,16 @@ struct PhraseDetailCard: View {
         }
         .buttonStyle(.plain)
         Spacer()
+        if case .ready(let studyItemId, _) = card.status, !studyItemId.isEmpty {
+          Button {
+            model.undoStudyCapture(studyItemId: studyItemId, cardId: card.id)
+          } label: {
+            Text("記録を取り消す")
+              .font(.system(size: 11, weight: .medium))
+              .foregroundStyle(theme.muted)
+          }
+          .buttonStyle(.plain)
+        }
       }
 
       VStack(alignment: .leading, spacing: 6) {

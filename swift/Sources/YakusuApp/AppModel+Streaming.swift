@@ -104,22 +104,10 @@ extension AppModel {
       mode: mode
     )
 
-    if case .chatgpt = settings.translation {
-      session = session.fail(
-        TranslationFailure(
-          message:
-            "ChatGPT OAuth モードはこのビルドでは未対応です。設定から APIキーモードに切り替えるか、ChatGPT サインイン実装後に再度お試しください。",
-          action: .settings
-        ),
-        generation: generation
-      )
-      return
-    }
-
     guard let content = session.content else { return }
     let taggedInput = DocumentSegmenter.taggedInput(content.document)
     let systemPrompt = Prompts.buildTranslationPrompt(input: source, direction: direction)
-    let transport = translationTransport
+    let transport = resolveTranslationTransport()
     let eventQueue = MainEventQueue()
 
     let hooks = ProviderHooks(
@@ -174,6 +162,16 @@ extension AppModel {
             }
             self.session = self.session.fail(
               Self.failureFromProviderError(providerError),
+              generation: generation
+            )
+          } else if let authError = error as? ChatGPTAuthError {
+            if authError == .cancelled {
+              self.session = self.session.abort(generation: generation)
+              return
+            }
+            self.refreshChatGPTAccounts()
+            self.session = self.session.fail(
+              Self.failureFromChatGPTAuthError(authError),
               generation: generation
             )
           } else if error is CancellationError || Task.isCancelled {
@@ -245,6 +243,35 @@ extension AppModel {
       }
       return TranslationFailure(
         message: "APIエラーが発生しました（HTTP \(status)）。再試行してください。",
+        action: .retry
+      )
+    case .cancelled:
+      return TranslationFailure(message: "中断されました。", action: .none)
+    }
+  }
+
+  nonisolated static func failureFromChatGPTAuthError(
+    _ error: ChatGPTAuthError
+  ) -> TranslationFailure {
+    switch error {
+    case .auth, .registration:
+      return TranslationFailure(
+        message: "ChatGPT のセッションが切れました。設定から再ログインしてください。",
+        action: .settings
+      )
+    case .consent:
+      return TranslationFailure(
+        message: "ChatGPT プランの利用には再同意が必要です。設定から再ログインしてください。",
+        action: .settings
+      )
+    case .storage:
+      return TranslationFailure(
+        message: "ChatGPT の認証情報を読み込めませんでした。設定を確認してください。",
+        action: .settings
+      )
+    case .network:
+      return TranslationFailure(
+        message: "ChatGPT との通信に失敗しました。接続を確認して再試行してください。",
         action: .retry
       )
     case .cancelled:

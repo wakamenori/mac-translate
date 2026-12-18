@@ -7,12 +7,17 @@ import YakusuCore
 @Observable
 final class AppModel {
   let settingsStore: SettingsStore
-  let translationTransport: any TranslationTransport
+  let studyStore: StudyStore
+  let chatGPTAuthStore: ChatGPTAuthStore
+  let chatGPTSocketPool: ChatGPTSocketPool
+  let apiTransport: any TranslationTransport
+  let overrideTransport: (any TranslationTransport)?
 
   var session: TranslationSession = .initial
   var draftText: String = ""
   var settings: AppSettings
   var keyAvailability: [APIProvider: Bool]
+  var studySummary: StudySummary
   var hoveredPhrase: String?
   var toastMessage: String?
   var settingsOpen = false
@@ -21,11 +26,17 @@ final class AppModel {
   var hotKeyStatus: [HotKeyAction: Bool] = [:]
   var permissionsStatus: PermissionsStatus = SelectionCapture.permissions()
   var recordingShortcut: HotKeyAction?
+  var chatGPTAccounts: [ChatGPTAccount] = []
+  var chatGPTSigningIn = false
+  var chatGPTStatusMessage: String?
+  var selectedChatGPTModel: String = ChatGPTTransport.socketModel
+  var chatGPTPanelSelected = false
 
   let selectionCapture = SelectionCapture()
   var captureTask: Task<Void, Never>?
   var translationTask: Task<Void, Never>?
   var explanationTasks: [String: Task<Void, Never>] = [:]
+  var chatGPTSignInTask: Task<Void, Never>?
   var lastEscapeTime: Date?
   var onShortcutsChanged: ((ShortcutPreferences) -> Void)?
   var onSuspendHotKeys: (() -> Void)?
@@ -33,90 +44,63 @@ final class AppModel {
 
   init(
     settingsStore: SettingsStore? = nil,
+    studyStore: StudyStore? = nil,
+    chatGPTAuthStore: ChatGPTAuthStore? = nil,
+    chatGPTSocketPool: ChatGPTSocketPool = ChatGPTSocketPool(),
     translationTransport: (any TranslationTransport)? = nil
   ) {
-    let store: SettingsStore
-    if let settingsStore {
-      store = settingsStore
-    } else {
-      let appSupport =
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-        ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(
-          "Library/Application Support")
-      let dataDir = appSupport.appendingPathComponent("Yakusu", isDirectory: true)
-      let env = ProcessInfo.processInfo.environment
-      let envKeys: [APIProvider: String]
-      if env["YAKUSU_LOAD_ENV"] == "1" {
-        let envFileURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-          .appendingPathComponent(".env")
-        envKeys = EnvLoader.loadKeys(fromFileAt: envFileURL, environment: env)
-      } else {
-        envKeys = EnvLoader.loadKeys(from: "", environment: env)
-      }
-      store = SettingsStore(directoryURL: dataDir, envKeys: envKeys)
-    }
-
+    let appSupportDir = Self.defaultAppSupportDir()
+    let store = settingsStore ?? Self.makeDefaultSettingsStore()
+    let resolvedStudyStore =
+      studyStore ?? StudyStore(baseDir: appSupportDir.appendingPathComponent("study"))
     self.settingsStore = store
-    self.translationTransport =
-      translationTransport
-      ?? ProviderService(keyLookup: { provider in
-        store.apiKeyLookup(for: provider)
-      })
+    self.studyStore = resolvedStudyStore
+    self.chatGPTAuthStore = chatGPTAuthStore ?? ChatGPTAuthStore(directory: appSupportDir)
+    self.chatGPTSocketPool = chatGPTSocketPool
+    self.apiTransport = ProviderService(keyLookup: { provider in store.apiKeyLookup(for: provider) }
+    )
+    self.overrideTransport = translationTransport
     self.settings = store.settings
     self.keyAvailability = store.keyAvailability()
+    if case .chatgpt(_, let model) = store.settings.translation {
+      self.selectedChatGPTModel = model
+      self.chatGPTPanelSelected = true
+    }
+    self.studySummary =
+      (try? resolvedStudyStore.summary())
+      ?? StudySummary(
+        learningCount: 0,
+        masteredCount: 0,
+        revisitHints: [],
+        logPath: resolvedStudyStore.logURL.path
+      )
   }
 
   // MARK: - Derived State
 
-  var isIdle: Bool {
-    session.content == nil
-  }
-
-  var hasAnyAPIKey: Bool {
-    keyAvailability.values.contains(true)
-  }
-
-  var hasAccessibilityPermission: Bool {
-    permissionsStatus.allGranted
-  }
-
-  var activeMode: SessionMode {
-    session.content?.mode ?? .translate
-  }
-
+  var isIdle: Bool { session.content == nil }
+  var hasAnyAPIKey: Bool { keyAvailability.values.contains(true) }
+  var hasAccessibilityPermission: Bool { permissionsStatus.allGranted }
+  var activeMode: SessionMode { session.content?.mode ?? .translate }
   var activeDirection: TranslationDirection {
     session.content?.direction ?? Prompts.directionFromText(draftText)
   }
-
-  var isBusy: Bool {
-    session.canAbort
-  }
-
+  var isBusy: Bool { session.canAbort }
   var activeExplanationCard: ExplanationCard? {
     guard let content = session.content, let activeId = content.activeInspectionId else {
       return nil
     }
     return content.explanations.first { $0.id == activeId }
   }
-
-  var selectedSentenceID: String? {
-    activeExplanationCard?.sentenceId
-  }
-
+  var selectedSentenceID: String? { activeExplanationCard?.sentenceId }
   var currentFailure: TranslationFailure? {
-    if case .error(_, let failure, _) = session.stage {
-      return failure
-    }
+    if case .error(_, let failure, _) = session.stage { return failure }
     return nil
   }
-
   var isAborted: Bool {
-    if case .aborted = session.stage {
-      return true
-    }
+    if case .aborted = session.stage { return true }
     return false
   }
-
   var fullTranslationText: String {
     DocumentSegmenter.joinLines(session.lines, text: \.target)
   }

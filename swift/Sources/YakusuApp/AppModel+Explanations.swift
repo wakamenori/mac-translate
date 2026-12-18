@@ -64,15 +64,6 @@ extension AppModel {
     )
     session = session.startExplanation(card, generation: generation)
 
-    if case .chatgpt = settings.translation {
-      session = session.failExplanation(
-        id: cardId,
-        message: "ChatGPT OAuth モードはこのビルドでは未対応です。設定から APIキーモードに切り替えてください。",
-        generation: generation
-      )
-      return
-    }
-
     let prompt = Prompts.buildExplainPrompt(
       direction: content.direction,
       scope: scope,
@@ -82,7 +73,7 @@ extension AppModel {
       before: before,
       after: after
     )
-    let transport = translationTransport
+    let transport = resolveTranslationTransport()
     let buffer = StreamTextBuffer()
     let eventQueue = MainEventQueue()
     let sentenceTranslation = pair.target
@@ -127,9 +118,17 @@ extension AppModel {
           self.explanationTasks.removeValue(forKey: cardId)
           guard self.session.generation == generation else { return }
           if let parsed {
+            let savedId = self.recordStudyCapture(
+              selection: selection,
+              sentence: pair.source,
+              sentenceTranslation: sentenceTranslation,
+              contextBefore: before.joined(separator: " "),
+              contextAfter: after.joined(separator: " "),
+              explanation: parsed
+            )
             self.session = self.session.finishExplanation(
               id: cardId,
-              studyItemId: cardId,
+              studyItemId: savedId,
               explanation: parsed,
               generation: generation
             )
@@ -150,6 +149,15 @@ extension AppModel {
           if let providerError = error as? ProviderError {
             if providerError == .cancelled { return }
             let failure = Self.failureFromProviderError(providerError)
+            self.session = self.session.failExplanation(
+              id: cardId,
+              message: failure.message,
+              generation: generation
+            )
+          } else if let authError = error as? ChatGPTAuthError {
+            if authError == .cancelled { return }
+            self.refreshChatGPTAccounts()
+            let failure = Self.failureFromChatGPTAuthError(authError)
             self.session = self.session.failExplanation(
               id: cardId,
               message: failure.message,

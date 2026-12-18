@@ -39,9 +39,9 @@ struct DraftCanvasView: View {
               .font(.system(size: 11, weight: .medium, design: .monospaced))
               .foregroundStyle(isOverLimit ? theme.accent : theme.muted)
 
-            if !model.hasAnyAPIKey {
+            if !model.isChatGPTModeActive && !model.hasAnyAPIKey {
               Button {
-                model.settingsOpen = true
+                model.openSettings()
               } label: {
                 HStack(spacing: 4) {
                   Image(systemName: "key")
@@ -177,9 +177,13 @@ struct SessionStatusBanner: View {
           }
         case .settings:
           HeaderPillButton(title: "設定を開く", accentStyle: true, theme: theme) {
-            model.settingsOpen = true
+            model.openSettings()
           }
-        case .usage, .none:
+        case .usage:
+          HeaderPillButton(title: "使用量を確認", accentStyle: true, theme: theme) {
+            model.openChatGPTUsage()
+          }
+        case .none:
           EmptyView()
         }
       }

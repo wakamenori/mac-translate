@@ -21,52 +21,53 @@ struct SettingsOverlay: View {
           }
         }
 
-        if case .chatgpt = model.settings.translation {
-          HStack(spacing: 10) {
-            Text("現在は ChatGPT OAuth モードです（このビルドでは未対応）。")
-              .font(.system(size: 11.5))
+        VStack(alignment: .leading, spacing: 12) {
+          HStack {
+            Text("翻訳エンジン")
+              .font(.system(size: 12, weight: .semibold))
               .foregroundStyle(theme.ink2)
             Spacer()
-            HeaderPillButton(title: "APIキーに切替", accentStyle: true, theme: theme) {
-              model.updateTranslation(.api)
+            HStack(spacing: 6) {
+              HeaderPillButton(
+                title: "ChatGPTプラン",
+                active: model.chatGPTPanelSelected,
+                theme: theme
+              ) {
+                model.switchSettingsTranslationTab(toChatGPT: true)
+              }
+              HeaderPillButton(
+                title: "APIキー",
+                active: !model.chatGPTPanelSelected,
+                theme: theme
+              ) {
+                model.switchSettingsTranslationTab(toChatGPT: false)
+              }
             }
           }
-          .padding(10)
-          .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-              .fill(theme.surface)
-          )
+
+          if model.chatGPTPanelSelected {
+            ChatGPTSettingsSection(model: model, theme: theme)
+          } else {
+            apiKeyRow(
+              title: "OpenAI", placeholder: "sk-...", provider: .openai,
+              input: $model.openAIKeyInput
+            )
+            apiKeyRow(
+              title: "Groq（フォールバック）", placeholder: "gsk_...", provider: .groq,
+              input: $model.groqKeyInput
+            )
+          }
         }
 
-        VStack(alignment: .leading, spacing: 12) {
-          Text("APIキー（Keychain保存）")
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(theme.ink2)
-
-          apiKeyRow(
-            title: "OpenAI",
-            placeholder: "sk-...",
-            provider: .openai,
-            input: $model.openAIKeyInput
-          )
-
-          apiKeyRow(
-            title: "Groq（フォールバック）",
-            placeholder: "gsk_...",
-            provider: .groq,
-            input: $model.groqKeyInput
-          )
-        }
-
-        Rectangle()
-          .fill(theme.line)
-          .frame(height: 1)
+        Rectangle().fill(theme.line).frame(height: 1)
 
         shortcutsSection
 
-        Rectangle()
-          .fill(theme.line)
-          .frame(height: 1)
+        Rectangle().fill(theme.line).frame(height: 1)
+
+        studySection
+
+        Rectangle().fill(theme.line).frame(height: 1)
 
         HStack {
           Text("送信キー")
@@ -165,21 +166,14 @@ struct SettingsOverlay: View {
             }
           }
 
-        HeaderPillButton(
-          title: "保存",
-          accentStyle: canSave,
-          theme: theme
-        ) {
+        HeaderPillButton(title: "保存", accentStyle: canSave, theme: theme) {
           model.saveAPIKey(for: provider)
         }
         .disabled(!canSave)
         .opacity(canSave ? 1 : 0.45)
 
         if configured {
-          HeaderPillButton(
-            title: "削除",
-            theme: theme
-          ) {
+          HeaderPillButton(title: "削除", theme: theme) {
             model.clearAPIKey(for: provider)
           }
         }
@@ -226,6 +220,28 @@ struct SettingsOverlay: View {
         }
       }
       .padding(.top, 2)
+    }
+  }
+
+  private var studySection: some View {
+    let learning = model.studySummary.learningCount
+    let mastered = model.studySummary.masteredCount
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Text("学習ログ・MCP").font(.system(size: 12, weight: .semibold)).foregroundStyle(theme.ink2)
+        Spacer()
+        Text("学習中 \(learning) 件 / 定着 \(mastered) 件")
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(theme.muted)
+      }
+      HStack(spacing: 8) {
+        HeaderPillButton(title: "AI復習プロンプトをコピー", theme: theme) {
+          model.copyAIReviewPrompt()
+        }
+        HeaderPillButton(title: "MCP設定をコピー", theme: theme) {
+          model.copyMCPConfig()
+        }
+      }
     }
   }
 

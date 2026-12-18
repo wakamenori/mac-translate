@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
   private let hotKeyManager = HotKeyManager()
   private var window: NSWindow?
   private var keyMonitor: Any?
+  private var workspaceObservers: [NSObjectProtocol] = []
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.setActivationPolicy(.regular)
@@ -65,7 +66,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     model.refreshPermissions()
+    model.refreshChatGPTAccounts()
+    model.warmChatGPTSocketIfNeeded()
     applyHotKeys(model.settings.shortcuts)
+    registerWorkspaceNotifications()
+  }
+
+  private func registerWorkspaceNotifications() {
+    let center = NSWorkspace.shared.notificationCenter
+    let sleepObserver = center.addObserver(
+      forName: NSWorkspace.willSleepNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.model.retireChatGPTSockets()
+      }
+    }
+    let wakeObserver = center.addObserver(
+      forName: NSWorkspace.didWakeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.model.warmChatGPTSocketIfNeeded()
+      }
+    }
+    workspaceObservers = [sleepObserver, wakeObserver]
   }
 
   func applicationDidBecomeActive(_ notification: Notification) {
@@ -90,6 +117,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       NSEvent.removeMonitor(keyMonitor)
       self.keyMonitor = nil
     }
+    for observer in workspaceObservers {
+      NSWorkspace.shared.notificationCenter.removeObserver(observer)
+    }
+    workspaceObservers.removeAll()
+    model.retireChatGPTSockets()
     hotKeyManager.unregisterAll()
   }
 
@@ -223,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     if model.settingsOpen {
       model.closeSettings()
     } else {
-      model.settingsOpen = true
+      model.openSettings()
     }
   }
 
@@ -253,15 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 struct YakusuMain {
   @MainActor
   static func main() {
-    let args = CommandLine.arguments.dropFirst()
-    let env = ProcessInfo.processInfo.environment
-    let isLegacyMCP =
-      env["ELECTRON_RUN_AS_NODE"] == "1"
-      && args.contains(where: { $0.contains("mcp") || $0.hasSuffix(".asar") })
-    if args.contains("--mcp") || isLegacyMCP {
-      FileHandle.standardError.write(Data("Yakusu Swift MCP mode: Phase 5 pending\n".utf8))
-      exit(0)
-    }
+    CLIDispatch.handleIfNeeded()
 
     let app = NSApplication.shared
     let delegate = AppDelegate()

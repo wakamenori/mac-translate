@@ -2,16 +2,11 @@ import AppKit
 import SwiftUI
 import YakusuCore
 
-struct ReadingRevisitHint: Equatable {
-  let phrase: String
-  let meaning: String
-}
-
 struct ReadingTextView: NSViewRepresentable {
   let lines: [DocumentLine<SentencePair>]
   let selectedSentenceID: String?
   let hoveredPhrase: String?
-  var revisitHints: [ReadingRevisitHint] = []
+  var revisitHints: [RevisitHint] = []
   let theme: YakusuTheme
   let onSelectSentence: (String) -> Void
   let onLookupSelection: (String, String) -> Void
@@ -117,16 +112,20 @@ struct ReadingTextView: NSViewRepresentable {
           }
 
           for hint in view.revisitHints {
-            for matchRange in findRanges(of: hint.phrase, in: sentence.source) {
-              part.addAttributes(
-                [
-                  .underlineStyle: NSUnderlineStyle.single.rawValue
-                    | NSUnderlineStyle.patternDot.rawValue,
-                  .underlineColor: view.theme.nsAccent,
-                  .toolTip: "前回の記録 (\(hint.phrase)): \(hint.meaning)",
-                ],
-                range: matchRange
-              )
+            let candidates = Set([hint.canonical, hint.selection].filter { !$0.isEmpty })
+            let label = hint.canonical.isEmpty ? hint.selection : hint.canonical
+            for phrase in candidates {
+              for matchRange in findRanges(of: phrase, in: sentence.source) {
+                part.addAttributes(
+                  [
+                    .underlineStyle: NSUnderlineStyle.single.rawValue
+                      | NSUnderlineStyle.patternDot.rawValue,
+                    .underlineColor: view.theme.nsAccent,
+                    .toolTip: "前回の記録 (\(label)): \(hint.meaning)",
+                  ],
+                  range: matchRange
+                )
+              }
             }
           }
 
