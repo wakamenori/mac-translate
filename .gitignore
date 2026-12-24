@@ -11,3 +11,4 @@ resources/bin/yakusu-helper
 .signing/
 .DS_Store
 *.tsbuildinfo
+swift/.build/

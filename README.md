@@ -105,3 +105,15 @@ npm run smoke
 `npm run check` は整形、Lint、型チェック、単体テストを実行します。`npm run smoke` は一時プロファイルと模擬APIを使い、サインイン、翻訳、リーディングモード、設定の保存、複数のMCPクライアントからの同時記録を確認します。APIキーは不要で、ChatGPTの利用枠も消費しません。
 
 実際のAPIキーで接続を確認する場合は、ビルド後に `.env` にキーを設定し、`npm run live-check -- 1` を実行します。固定の5例文を送信するため、API利用料が発生することがあります。
+
+## Swift 6 ネイティブ版（外部依存ゼロ）
+
+Electron に依存しない macOS ネイティブ版（Apple 標準フレームワークのみ）が `swift/` 配下にあります。Xcode.app なしの Command Line Tools のみでビルド・テストできます。
+
+```sh
+scripts/check-swift.sh      # 構造チェック、swift-format --strict、単体テスト、リリースビルド
+scripts/build-swift.sh      # dist/swift-arm64/Yakusu.app のビルドとローカル署名
+open dist/swift-arm64/Yakusu.app
+```
+
+`/Applications/Yakusu.app` を Swift 版に入れ替える場合は `scripts/install-swift-app.sh` を実行します。既存の平文設定（`settings.snapshot.json`）・学習履歴（`captures.json` / `reviews.sqlite` / `study-log.md`）・MCP 起動設定は引き継がれ、API キーと ChatGPT ログインのみネイティブ Keychain へ再登録します（旧暗号化ファイルは変更しません）。
