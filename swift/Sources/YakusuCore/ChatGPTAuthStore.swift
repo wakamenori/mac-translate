@@ -34,12 +34,24 @@ public actor ChatGPTAuthStore {
   }
 
   public func load() throws {
-    if loaded { return }
-    if let loadedState = try persistence.loadIndex() {
-      hostId = loadedState.hostId
-      entries = loadedState.entries
+    if !loaded {
+      if let loadedState = try persistence.loadIndex() {
+        hostId = loadedState.hostId
+        entries = loadedState.entries
+      }
+      loaded = true
+      return
     }
-    loaded = true
+    reloadLockedEntries()
+  }
+
+  private func reloadLockedEntries() {
+    for idx in entries.indices where entries[idx].registration == nil {
+      if let reg = persistence.readSecret(id: entries[idx].id) {
+        entries[idx].registration = reg
+        entries[idx].label = reg.label
+      }
+    }
   }
 
   public func accounts() throws -> [ChatGPTAccount] {

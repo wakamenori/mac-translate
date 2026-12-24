@@ -330,6 +330,108 @@ struct ChatGPTTransportTests {
     #expect(secrets.lookup(account: ChatGPTAuthStore.secretAccountKey(for: "acc-1")) == .missing)
   }
 
+  @Test("AuthStore retries loading secrets for temporarily locked registrations after unlock")
+  func authStoreRetriesLockedSecretsAfterUnlock() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let secrets = LockableSecretStore()
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    try seedFreshAccount(
+      dir: dir, secrets: secrets, id: "acc-1", email: "user@example.com",
+      accessToken: "valid-token", now: now
+    )
+    secrets.setLocked(true)
+
+    let oauth = ChatGPTOAuth(now: { now }, revocationDelays: [.zero])
+    let store = ChatGPTAuthStore(directory: dir, secrets: secrets, oauth: oauth, now: { now })
+
+    let lockedAccounts = try await store.accounts()
+    #expect(lockedAccounts.count == 1)
+    #expect(lockedAccounts.first?.status == .locked)
+    await #expect(throws: ChatGPTAuthError.storage) {
+      _ = try await store.validAccessToken(accountId: "acc-1")
+    }
+
+    secrets.setLocked(false)
+
+    let recoveredAccounts = try await store.accounts()
+    #expect(recoveredAccounts.first?.status == .ready)
+    #expect(recoveredAccounts.first?.label == "user@example.com")
+    let token = try await store.validAccessToken(accountId: "acc-1")
+    #expect(token == "valid-token")
+
+    secrets.setLocked(true)
+    let store2 = ChatGPTAuthStore(directory: dir, secrets: secrets, oauth: oauth, now: { now })
+    #expect(try await store2.accounts().first?.status == .locked)
+    secrets.setLocked(false)
+    let directToken = try await store2.validAccessToken(accountId: "acc-1")
+    #expect(directToken == "valid-token")
+  }
+
+  @Test("Deleting the active account suspends translation instead of falling back")
+  func deletedActiveAccountSuspendsTranslation() async throws {
+    let dir = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let secrets = InMemorySecretStore()
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let index = ChatGPTAccountIndex(
+      version: 1,
+      hostId: "urn:uuid:test-host",
+      accounts: [
+        ChatGPTAccountIndex.Item(id: "acc-1", label: "one@example.com"),
+        ChatGPTAccountIndex.Item(id: "acc-2", label: "two@example.com"),
+      ]
+    )
+    try AtomicFileWriter.writePrivate(
+      try JSONEncoder().encode(index),
+      to: dir.appendingPathComponent(ChatGPTAuthStore.indexFileName)
+    )
+    let reg1 = ChatGPTRegistrationSecret(
+      id: "acc-1", clientId: "client-1", subject: "sub-1",
+      email: "one@example.com", label: "one@example.com", credentials: .signedOut
+    )
+    let reg2 = ChatGPTRegistrationSecret(
+      id: "acc-2", clientId: "client-2", subject: "sub-2",
+      email: "two@example.com", label: "two@example.com",
+      credentials: .active(
+        idToken: "id-2",
+        session: ChatGPTSession(
+          accessToken: "tok-2", refreshToken: "ref-2",
+          scopes: ChatGPTOAuth.planScopes, expiresAt: now.addingTimeInterval(3600)
+        )
+      )
+    )
+    try secrets.set(
+      String(decoding: try JSONEncoder().encode(reg1), as: UTF8.self),
+      account: ChatGPTAuthStore.secretAccountKey(for: "acc-1")
+    )
+    try secrets.set(
+      String(decoding: try JSONEncoder().encode(reg2), as: UTF8.self),
+      account: ChatGPTAuthStore.secretAccountKey(for: "acc-2")
+    )
+
+    let store = ChatGPTAuthStore(
+      directory: dir, secrets: secrets, oauth: ChatGPTOAuth(now: { now }), now: { now }
+    )
+    try await store.removeRegistration(accountId: "acc-1")
+
+    let http = MockStreamTransport(statusCode: 200, chunks: [])
+    let transport = ChatGPTTransport(
+      selection: ChatGPTSelection(accountId: "acc-1", model: ChatGPTTransport.socketModel),
+      authStore: store,
+      httpTransport: http,
+      isDirectRoute: { false }
+    )
+    let noopHooks = ProviderHooks(meta: { _ in }, text: { _ in })
+    await #expect(throws: ChatGPTAuthError.auth) {
+      try await transport.translate(TranslationInput(input: "hi", system: "sys", hooks: noopHooks))
+    }
+    #expect(http.callCount == 0)
+    #expect(try await store.accounts().map(\.id) == ["acc-2"])
+  }
+
   // MARK: - Responses API SSE & Error Handling Tests
 
   @Test("ChatGPTTransport streams Responses API SSE deltas and marks hooks")
@@ -463,6 +565,67 @@ struct ChatGPTTransportTests {
     #expect(http.callCount == 0)
   }
 
+  @Test("Cancelling an in-flight WebSocket request closes its socket and frees pool slots")
+  func socketCancelClosesCommittedSocketAndFreesSlots() async throws {
+    let blocking1 = BlockingWebSocketConnection()
+    let blocking2 = BlockingWebSocketConnection()
+    let readySocket = FakeWebSocketConnection(
+      sendBehavior: .succeed,
+      receiveBehavior: .messages([
+        #"{"type":"response.output_text.delta","delta":"OK"}"#,
+        #"{"type":"response.completed","response":{"status":"completed"}}"#,
+      ])
+    )
+    let queue = Mutex<[any WebSocketConnection]>([blocking1, blocking2, readySocket])
+    let pool = ChatGPTSocketPool(factory: { _, _ in
+      let next = queue.withLock { list -> (any WebSocketConnection)? in
+        guard !list.isEmpty else { return nil }
+        return list.removeFirst()
+      }
+      guard let next else { throw ProviderError.network }
+      return next
+    })
+
+    for blocking in [blocking1, blocking2] {
+      let reqTask = Task {
+        try await pool.run(accountId: "acc-1", token: "tok-1", payload: "{}") { _ in false }
+      }
+      await blocking.waitUntilReceiving()
+      reqTask.cancel()
+
+      let outcome: String = await withTaskGroup(of: String.self) { group in
+        group.addTask {
+          do {
+            _ = try await reqTask.value
+            return "completed"
+          } catch ChatGPTSocketError.cancelled {
+            return "cancelled"
+          } catch {
+            return "other-error:\(error)"
+          }
+        }
+        group.addTask {
+          try? await Task.sleep(for: .milliseconds(500))
+          return "timed-out"
+        }
+        let first = await group.next() ?? "none"
+        group.cancelAll()
+        if first == "timed-out" { blocking.close() }
+        return first
+      }
+      #expect(outcome == "cancelled")
+      #expect(blocking.closedCount >= 1)
+    }
+
+    let finalOutcome = try await pool.run(
+      accountId: "acc-1", token: "tok-1", payload: "{}"
+    ) { message in
+      message.contains("response.completed")
+    }
+    #expect(finalOutcome == .completed)
+    #expect(readySocket.sendCount == 1)
+  }
+
   @Test("ProxyDetector conservatively detects direct vs proxied routes")
   func proxyDetectorChecksAllProxyFlags() {
     #expect(ProxyDetector.isDirectRoute(settings: nil) == false)
@@ -576,6 +739,121 @@ private final class FakeWebSocketConnection: WebSocketConnection, Sendable {
   func close() {
     state.withLock { $0.closes += 1 }
   }
+}
+
+private final class BlockingWebSocketConnection: WebSocketConnection, Sendable {
+  private struct State: Sendable {
+    var closed = false
+    var closedCount = 0
+    var receiveContinuation: CheckedContinuation<String, Error>?
+  }
+
+  private let state = Mutex<State>(State())
+  private let receivingGate = AsyncGate()
+
+  var closedCount: Int { state.withLock { $0.closedCount } }
+
+  func waitUntilReceiving() async {
+    await receivingGate.wait()
+  }
+
+  func sendText(_ text: String) async throws {}
+
+  func receiveText() async throws -> String {
+    try await withCheckedThrowingContinuation { continuation in
+      let alreadyClosed = state.withLock { st -> Bool in
+        if st.closed { return true }
+        st.receiveContinuation = continuation
+        return false
+      }
+      Task { await self.receivingGate.open() }
+      if alreadyClosed {
+        continuation.resume(throwing: ProviderError.network)
+      }
+    }
+  }
+
+  func sendPing() async throws {}
+
+  func close() {
+    let cont = state.withLock { st -> CheckedContinuation<String, Error>? in
+      st.closed = true
+      st.closedCount += 1
+      let current = st.receiveContinuation
+      st.receiveContinuation = nil
+      return current
+    }
+    cont?.resume(throwing: ProviderError.network)
+  }
+}
+
+private final class LockableSecretStore: SecretStore, Sendable {
+  private struct State: Sendable {
+    var locked = false
+    var storage: [String: String] = [:]
+  }
+
+  private let state = Mutex<State>(State())
+
+  func setLocked(_ locked: Bool) {
+    state.withLock { $0.locked = locked }
+  }
+
+  func get(account: String) throws -> String? {
+    try state.withLock { st in
+      if st.locked { throw KeychainError.unhandledStatus(errSecInteractionNotAllowed) }
+      return st.storage[account]
+    }
+  }
+
+  func set(_ secret: String, account: String) throws {
+    try state.withLock { st in
+      if st.locked { throw KeychainError.unhandledStatus(errSecInteractionNotAllowed) }
+      st.storage[account] = secret
+    }
+  }
+
+  func delete(account: String) throws {
+    try state.withLock { st in
+      if st.locked { throw KeychainError.unhandledStatus(errSecInteractionNotAllowed) }
+      _ = st.storage.removeValue(forKey: account)
+    }
+  }
+}
+
+private func seedFreshAccount(
+  dir: URL,
+  secrets: any SecretStore,
+  id: String,
+  email: String,
+  accessToken: String,
+  now: Date
+) throws {
+  let index = ChatGPTAccountIndex(
+    version: 1,
+    hostId: "urn:uuid:test-host",
+    accounts: [ChatGPTAccountIndex.Item(id: id, label: email)]
+  )
+  try AtomicFileWriter.writePrivate(
+    try JSONEncoder().encode(index),
+    to: dir.appendingPathComponent(ChatGPTAuthStore.indexFileName)
+  )
+  let session = ChatGPTSession(
+    accessToken: accessToken,
+    refreshToken: "r1",
+    scopes: ChatGPTOAuth.planScopes,
+    expiresAt: now.addingTimeInterval(3600)
+  )
+  let reg = ChatGPTRegistrationSecret(
+    id: id,
+    clientId: "client-1",
+    subject: "sub-1",
+    email: email,
+    label: email,
+    credentials: .active(idToken: "id-1", session: session)
+  )
+  let raw = String(decoding: try JSONEncoder().encode(reg), as: UTF8.self)
+  try secrets.set(raw, account: ChatGPTAuthStore.secretAccountKey(for: id))
 }
 
 private func makeTempDir() throws -> URL {

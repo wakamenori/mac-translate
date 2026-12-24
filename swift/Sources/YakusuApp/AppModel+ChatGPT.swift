@@ -156,14 +156,10 @@ extension AppModel {
         if wasActive { await socketPool.closeAll() }
         let updated = (try? await authStore.accounts()) ?? []
         self.chatGPTAccounts = updated
-        if wasActive {
-          if let fallback = updated.first(where: { $0.status == .ready }) {
-            self.selectChatGPTAccount(fallback.id, model: self.selectedChatGPTModel)
-          } else {
-            self.updateTranslation(.api)
-          }
-        }
-        self.chatGPTStatusMessage = nil
+        self.chatGPTStatusMessage =
+          wasActive
+          ? "使用中のアカウントを削除しました。翻訳を再開するには翻訳方法を選び直してください。"
+          : nil
         self.showToast("アカウント登録を削除しました")
       } catch {
         self.refreshChatGPTAccounts()
@@ -187,7 +183,11 @@ extension AppModel {
 
   func selectChatGPTModel(_ model: String) {
     selectedChatGPTModel = model
-    if case .chatgpt(let id, _) = settings.translation { selectChatGPTAccount(id, model: model) }
+    if case .chatgpt(let id, _) = settings.translation,
+      chatGPTAccounts.contains(where: { $0.id == id && $0.status == .ready })
+    {
+      selectChatGPTAccount(id, model: model)
+    }
   }
 
   func warmChatGPTSocketIfNeeded() {

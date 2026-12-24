@@ -106,7 +106,9 @@ struct ChatGPTSettingsSection: View {
       Button {
         if account.status == .ready {
           model.selectChatGPTAccount(account.id, model: model.selectedChatGPTModel)
-        } else if account.status != .locked {
+        } else if account.status == .locked {
+          model.refreshChatGPTAccounts()
+        } else {
           model.signInChatGPT(accountId: account.id)
         }
       } label: {
@@ -141,7 +143,11 @@ struct ChatGPTSettingsSection: View {
         HeaderPillButton(title: "サインアウト", theme: theme) {
           model.signOutChatGPT(accountId: account.id)
         }
-      } else if account.status != .locked {
+      } else if account.status == .locked {
+        HeaderPillButton(title: "再読み込み", accentStyle: true, theme: theme) {
+          model.refreshChatGPTAccounts()
+        }
+      } else {
         HeaderPillButton(title: "再ログイン", accentStyle: true, theme: theme) {
           model.signInChatGPT(accountId: account.id)
         }
@@ -171,7 +177,9 @@ struct ChatGPTSettingsSection: View {
       return ("利用可能", theme.accent, theme.accentSoft)
     case .signedOut:
       return ("サインアウト済み", theme.muted, theme.bg)
-    case .consent, .locked, .signOutFailed:
+    case .locked:
+      return ("ロック中", theme.errorText, theme.errorBg)
+    case .consent, .signOutFailed:
       return ("要再ログイン", theme.errorText, theme.errorBg)
     }
   }

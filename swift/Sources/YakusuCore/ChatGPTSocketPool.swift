@@ -232,19 +232,23 @@ public actor ChatGPTSocketPool {
     // Pre-send commit boundary: mark committed immediately before sending.
     entries[id]?.committed = true
     do {
-      try await connection.sendText(payload)
-      if entries.count + connectingCount < Self.maxConnections {
-        Task { await self.warm(accountId: accountId, token: token) }
-      }
-      while true {
-        if Task.isCancelled { throw ChatGPTSocketError.cancelled }
-        let message = try await connection.receiveText()
-        if Task.isCancelled { throw ChatGPTSocketError.cancelled }
-        if try onMessage(message) {
-          releaseIdleOrDiscard(id: id)
-          return .completed
+      try await withTaskCancellationHandler {
+        try await connection.sendText(payload)
+        if entries.count + connectingCount < Self.maxConnections {
+          Task { await self.warm(accountId: accountId, token: token) }
         }
+        while true {
+          if Task.isCancelled { throw ChatGPTSocketError.cancelled }
+          let message = try await connection.receiveText()
+          if Task.isCancelled { throw ChatGPTSocketError.cancelled }
+          if try onMessage(message) { return }
+        }
+      } onCancel: {
+        connection.close()
       }
+      if Task.isCancelled { throw ChatGPTSocketError.cancelled }
+      releaseIdleOrDiscard(id: id)
+      return .completed
     } catch let err as ChatGPTSocketError {
       discard(id: id)
       throw err
